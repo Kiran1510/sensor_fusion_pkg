@@ -283,6 +283,34 @@ def test_nan_imu_acceleration_is_ignored(node):
     assert node.v_fused == 1.5
 
 
+def test_depth_scale_applied(node):
+    """depth readings should be multiplied by depth_scale before entering the filter."""
+    node.depth_scale = 0.5  #treat sensor units as half-metres
+
+    node.imu_callback(make_imu(GRAVITY))
+    node.depth_callback(make_depth(20.0))  #effective depth = 10.0 m
+    node.prev_time -= 0.1
+
+    prev_time_before = node.prev_time
+    node.depth_callback(make_depth(22.0))  #effective depth = 11.0 m
+    actual_dt = node.prev_time - prev_time_before
+
+    v_depth_expected = (11.0 - 10.0) / actual_dt
+    v_fused_expected = node.alpha * 0.0 + (1.0 - node.alpha) * v_depth_expected
+    assert node.v_fused == pytest.approx(v_fused_expected)
+
+
+def test_gravity_compensation_uses_parameter(node):
+    """filter should use self.gravity for bias removal, not the hardcoded constant."""
+    node.gravity = 9.78
+    node.imu_callback(make_imu(9.78))  #a_z equals node.gravity, so compensated = 0
+    node.depth_callback(make_depth(10.0))
+    node.prev_time -= 0.1
+    node.depth_callback(make_depth(10.0))  #no depth change, v_depth = 0
+
+    assert abs(node.v_fused) < 1e-6  #both terms zero, so v_fused must be zero
+
+
 def test_alpha_parameter_default(node):
     """alpha should default to 0.98."""
     assert node.alpha == 0.98
@@ -291,3 +319,13 @@ def test_alpha_parameter_default(node):
 def test_max_dt_parameter_default(node):
     """max_dt should default to 1.0."""
     assert node.max_dt == 1.0
+
+
+def test_gravity_parameter_default(node):
+    """gravity should default to 9.81."""
+    assert node.gravity == GRAVITY
+
+
+def test_depth_scale_parameter_default(node):
+    """depth_scale should default to 1.0."""
+    assert node.depth_scale == 1.0
