@@ -8,13 +8,15 @@ A ROS2 Jazzy Python package that estimates vertical velocity by fusing IMU (`/im
 
 ```
 v_depth = (depth_now - depth_prev) / dt
-v_imu   = v_prev + (a_z - 9.81) * dt
+v_imu   = v_prev + (a_z - gravity) * dt
 v_fused = alpha * v_imu + (1 - alpha) * v_depth
 ```
 
 Key parameters (tunable at launch, no code change needed):
 - `alpha` (default `0.98`): higher = trust IMU more for fast dynamics
 - `max_dt` (default `1.0`): resets filter state when time gap between depth messages exceeds this (guards against sensor dropout spikes)
+- `gravity` (default `9.81`): gravitational acceleration in m/s²; tunable for different latitudes/altitudes
+- `depth_scale` (default `1.0`): multiplied onto raw depth readings before the filter; use `0.001` for mm sensors, `0.01` for cm sensors
 
 ## Commands
 
@@ -75,7 +77,9 @@ All logic lives in a single node class `FusedDataNode` ([sensor_fusion_pkg/fused
 - `dt <= 0` or `dt > max_dt`: re-initializes `prev_depth`/`prev_time` to current values, sets `v_fused = 0.0`, does not publish.
 - IMU age `> max_dt`: full state reset — clears `latest_imu`, `latest_imu_time`, `prev_depth`, `prev_time`, sets `v_fused = 0.0`. Node waits for a fresh IMU message before fusing again.
 
-**Parameter validation:** `alpha` must be in `[0.0, 1.0]` and `max_dt` must be positive; `ValueError` is raised at startup if either is out of range.
+**Subscriptions** use `qos_profile_sensor_data` (best effort, volatile) to match the QoS profile that hardware IMU and depth drivers typically publish with. A mismatch would silently drop all incoming messages.
+
+**Parameter validation:** `alpha` must be in `[0.0, 1.0]`; `max_dt`, `gravity`, and `depth_scale` must all be positive. `ValueError` is raised at startup if any is out of range.
 
 ## Test pattern
 

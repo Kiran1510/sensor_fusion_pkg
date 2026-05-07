@@ -72,6 +72,8 @@ Positive velocity values are shown when descending and negative velocity when as
 |---|---|---|---|---|
 | `alpha` | float | `0.98` | `[0.0, 1.0]` | Complementary filter coefficient. Higher values make the filter trust the IMU more. |
 | `max_dt` | float | `1.0` | `> 0` | Maximum allowed time gap between messages (seconds). Larger gaps are treated as sensor data failure and reset the filter. If the IMU stops publishing for longer than this, the filter also resets and waits for a fresh IMU reading rather than fusing with stale acceleration data. |
+| `gravity` | float | `9.81` | `> 0` | Gravitational acceleration in m/s². Tunable for different latitudes or altitudes. |
+| `depth_scale` | float | `1.0` | `> 0` | Scale factor applied to raw depth readings before they enter the filter. Use `0.001` for sensors that publish in mm, `0.01` for cm. |
 
 ---
 
@@ -103,6 +105,7 @@ To override the default values at launch:
 
 ```bash
 ros2 launch sensor_fusion_pkg fused_data.launch.py alpha:=0.95 max_dt:=0.5
+ros2 launch sensor_fusion_pkg fused_data.launch.py gravity:=9.78 depth_scale:=0.001
 ```
 
 ### Test
@@ -194,3 +197,7 @@ Making it a parameter means it can be tuned at launch time for different sensors
 **Why wall-clock time instead of IMU header timestamps?**
 
 The `std_msgs/Float32` depth message has no header, so there is no depth timestamp to synchronize against. Using wall clock arrival time (`get_clock().now()`) for both sensors keeps the time domain consistent and avoids unrequired dependency on the IMU's clock source or timestamp format, which changes depending on the product vendor.
+
+**Why `qos_profile_sensor_data` on the subscriptions?**
+
+Most hardware IMU and depth sensor drivers publish with best-effort, volatile QoS (`qos_profile_sensor_data`). ROS2 silently drops messages when the publisher and subscriber QoS profiles are incompatible, so subscribing with the default reliable profile would result in the node receiving nothing from real hardware without any error being logged.
