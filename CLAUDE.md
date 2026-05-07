@@ -79,7 +79,9 @@ All logic lives in a single node class `FusedDataNode` ([sensor_fusion_pkg/fused
 
 **Subscriptions** use `qos_profile_sensor_data` (best effort, volatile) to match the QoS profile that hardware IMU and depth drivers typically publish with. A mismatch would silently drop all incoming messages.
 
-**Parameter validation:** `alpha` must be in `[0.0, 1.0]`; `max_dt`, `gravity`, and `depth_scale` must all be positive. `ValueError` is raised at startup if any is out of range.
+**Parameter validation:** `alpha` must be in `[0.0, 1.0]`; `max_dt`, `gravity`, and `depth_scale` must all be positive. `ValueError` is raised at startup if any is out of range. All four parameters also support live updates via `ros2 param set` — the `_on_set_parameters` callback re-validates and applies each change immediately without a node restart.
+
+**Orientation compensation:** `_vertical_acceleration(imu)` rotates the body-frame acceleration vector into the world frame using `_rotate_by_quaternion` (quaternion-vector rotation via the cross-product form, no external dependencies) before subtracting gravity. Falls back to raw `linear_acceleration.z` when `orientation_covariance[0] == -1.0` (ROS convention for "unknown") or the quaternion is all zeros (uninitialized).
 
 ## Test pattern
 

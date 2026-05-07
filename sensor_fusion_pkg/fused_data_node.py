@@ -35,6 +35,7 @@ parameters:
 import math
 
 import rclpy
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu
@@ -83,6 +84,8 @@ class FusedDataNode(Node):
         self.vel_pub = self.create_publisher(Float32, "/vertical_velocity", 10)
         self.vel_depth_pub = self.create_publisher(Float32, "/vertical_velocity/depth", 10)
         self.vel_imu_pub = self.create_publisher(Float32, "/vertical_velocity/imu", 10)
+
+        self.add_on_set_parameters_callback(self._on_set_parameters)
 
         self.get_logger().info("fused_data node started.")
 
@@ -134,10 +137,10 @@ class FusedDataNode(Node):
         v_depth = (current_depth - self.prev_depth) / dt
 
         #the IMU derived velocity (smooth but drifts if not corrected)
-        #we'll subtract gravity because the IMU reads 9.81 m/s^2 at rest
-        if not math.isfinite(self.latest_imu.linear_acceleration.z):
+        az_world = self._vertical_acceleration(self.latest_imu)
+        if not math.isfinite(az_world):
             return
-        a_z = self.latest_imu.linear_acceleration.z - self.gravity
+        a_z = az_world - self.gravity
         v_imu = self.v_fused + a_z * dt
 
         #the complementary filter
@@ -161,6 +164,76 @@ class FusedDataNode(Node):
 
         self.prev_depth = current_depth
         self.prev_time = current_time
+
+
+    def _vertical_acceleration(self, imu):
+        """Return the world-frame vertical acceleration from an IMU message.
+
+        If the message carries a valid orientation quaternion, the body-frame
+        acceleration vector is rotated into the world frame and the z component
+        is returned. Falls back to raw linear_acceleration.z when orientation
+        is unavailable (all-zero quaternion or covariance[0] == -1).
+        """
+        az = imu.linear_acceleration.z
+        q = imu.orientation
+        orientation_unavailable = (
+            imu.orientation_covariance[0] == -1.0
+            or (q.x == 0.0 and q.y == 0.0 and q.z == 0.0 and q.w == 0.0)
+        )
+        if not orientation_unavailable:
+            ax = imu.linear_acceleration.x
+            ay = imu.linear_acceleration.y
+            _, _, az = self._rotate_by_quaternion(
+                (ax, ay, az), (q.x, q.y, q.z, q.w)
+            )
+        return az
+
+    @staticmethod
+    def _rotate_by_quaternion(v, q):
+        """Rotate vector v=(vx,vy,vz) by unit quaternion q=(qx,qy,qz,qw).
+
+        Computes v' = q * v * q^{-1} using the Rodrigues rotation formula.
+        No external dependencies required.
+        """
+        vx, vy, vz = v
+        qx, qy, qz, qw = q
+        tx = 2.0 * (qy * vz - qz * vy)
+        ty = 2.0 * (qz * vx - qx * vz)
+        tz = 2.0 * (qx * vy - qy * vx)
+        return (
+            vx + qw * tx + qy * tz - qz * ty,
+            vy + qw * ty + qz * tx - qx * tz,
+            vz + qw * tz + qx * ty - qy * tx,
+        )
+
+    def _on_set_parameters(self, params):
+        """Validate and apply live parameter updates."""
+        for param in params:
+            if param.name == "alpha":
+                if not (0.0 <= param.value <= 1.0):
+                    return SetParametersResult(
+                        successful=False,
+                        reason=f"alpha must be in [0, 1], got {param.value}")
+                self.alpha = param.value
+            elif param.name == "max_dt":
+                if param.value <= 0.0:
+                    return SetParametersResult(
+                        successful=False,
+                        reason=f"max_dt must be positive, got {param.value}")
+                self.max_dt = param.value
+            elif param.name == "gravity":
+                if param.value <= 0.0:
+                    return SetParametersResult(
+                        successful=False,
+                        reason=f"gravity must be positive, got {param.value}")
+                self.gravity = param.value
+            elif param.name == "depth_scale":
+                if param.value <= 0.0:
+                    return SetParametersResult(
+                        successful=False,
+                        reason=f"depth_scale must be positive, got {param.value}")
+                self.depth_scale = param.value
+        return SetParametersResult(successful=True)
 
 
 def main(args=None):

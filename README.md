@@ -194,6 +194,10 @@ Sensor dropout followed by a sudden large `dt` would cause a very large spike in
 
 Making it a parameter means it can be tuned at launch time for different sensors without modifying any code.
 
+**Why does the filter use the IMU's orientation quaternion?**
+
+Using raw `linear_acceleration.z` assumes the IMU is perfectly vertical. If the vehicle pitches or rolls, gravity leaks into the x and y axes and the z reading no longer represents true vertical acceleration. The `sensor_msgs/Imu` message already carries an orientation quaternion, so the node rotates the full acceleration vector into the world frame before subtracting gravity, making the filter correct under any attitude. When orientation data is unavailable (all-zero quaternion or `orientation_covariance[0] == -1`), it falls back to raw z.
+
 **Why wall-clock time instead of IMU header timestamps?**
 
 The `std_msgs/Float32` depth message has no header, so there is no depth timestamp to synchronize against. Using wall clock arrival time (`get_clock().now()`) for both sensors keeps the time domain consistent and avoids unrequired dependency on the IMU's clock source or timestamp format, which changes depending on the product vendor.

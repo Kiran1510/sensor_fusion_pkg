@@ -10,6 +10,7 @@ and call the callbacks manually with fake messages.
 
 import pytest
 import rclpy
+from rclpy.parameter import Parameter
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32
 
@@ -31,6 +32,23 @@ def make_depth(value):
     """Return a Float32 depth message."""
     msg = Float32()
     msg.data = value
+    return msg
+
+
+def make_imu_full(ax=0.0, ay=0.0, az=GRAVITY,
+                  qx=0.0, qy=0.0, qz=0.0, qw=1.0,
+                  orientation_known=True):
+    """Return an Imu message with acceleration, orientation, and covariance set."""
+    msg = Imu()
+    msg.linear_acceleration.x = ax
+    msg.linear_acceleration.y = ay
+    msg.linear_acceleration.z = az
+    msg.orientation.x = qx
+    msg.orientation.y = qy
+    msg.orientation.z = qz
+    msg.orientation.w = qw
+    if not orientation_known:
+        msg.orientation_covariance[0] = -1.0
     return msg
 
 
@@ -329,3 +347,87 @@ def test_gravity_parameter_default(node):
 def test_depth_scale_parameter_default(node):
     """depth_scale should default to 1.0."""
     assert node.depth_scale == 1.0
+
+
+#dynamic parameter reconfiguration
+
+
+def test_alpha_updated_dynamically(node):
+    """_on_set_parameters should apply a valid alpha update immediately."""
+    result = node._on_set_parameters([Parameter("alpha", Parameter.Type.DOUBLE, 0.5)])
+    assert result.successful
+    assert node.alpha == 0.5
+
+
+def test_invalid_alpha_rejected_dynamically(node):
+    """_on_set_parameters should reject alpha outside [0, 1] and leave it unchanged."""
+    result = node._on_set_parameters([Parameter("alpha", Parameter.Type.DOUBLE, 1.5)])
+    assert not result.successful
+    assert node.alpha == 0.98
+
+
+def test_gravity_updated_dynamically(node):
+    """_on_set_parameters should apply a valid gravity update immediately."""
+    result = node._on_set_parameters([Parameter("gravity", Parameter.Type.DOUBLE, 9.78)])
+    assert result.successful
+    assert node.gravity == 9.78
+
+
+def test_depth_scale_updated_dynamically(node):
+    """_on_set_parameters should apply a valid depth_scale update immediately."""
+    result = node._on_set_parameters([Parameter("depth_scale", Parameter.Type.DOUBLE, 0.001)])
+    assert result.successful
+    assert node.depth_scale == 0.001
+
+
+def test_invalid_depth_scale_rejected_dynamically(node):
+    """_on_set_parameters should reject a non-positive depth_scale."""
+    result = node._on_set_parameters([Parameter("depth_scale", Parameter.Type.DOUBLE, -1.0)])
+    assert not result.successful
+    assert node.depth_scale == 1.0
+
+
+#orientation compensation
+
+
+def test_identity_orientation_gives_same_result_as_raw_z(node):
+    """Identity quaternion (level IMU) should give the same v_fused as no orientation."""
+    node.imu_callback(make_imu_full(az=GRAVITY, qw=1.0))  #level, stationary
+    node.depth_callback(make_depth(10.0))
+    node.prev_time -= 0.1
+    node.depth_callback(make_depth(10.0))  #no depth change
+
+    assert abs(node.v_fused) < 1e-6
+
+
+def test_orientation_compensation_180_roll(node):
+    """Upside-down (180 roll): raw z reads -gravity, but world-frame z should still give gravity."""
+    #180-degree rotation around x-axis: q = (1, 0, 0, 0)
+    #body z-axis points down; gravity reaction appears as -9.81 on body z
+    node.imu_callback(make_imu_full(az=-GRAVITY, qx=1.0, qy=0.0, qz=0.0, qw=0.0))
+    node.depth_callback(make_depth(10.0))
+    node.prev_time -= 0.1
+    node.depth_callback(make_depth(10.0))  #no depth change
+
+    assert abs(node.v_fused) < 1e-6  #correctly reads as stationary after compensation
+
+
+def test_zero_quaternion_falls_back_to_raw_z(node):
+    """All-zero quaternion (uninitialized) should fall back to raw linear_acceleration.z."""
+    node.imu_callback(make_imu_full(az=GRAVITY, qx=0.0, qy=0.0, qz=0.0, qw=0.0))
+    node.depth_callback(make_depth(10.0))
+    node.prev_time -= 0.1
+    node.depth_callback(make_depth(10.0))
+
+    assert abs(node.v_fused) < 1e-6
+
+
+def test_unknown_orientation_covariance_falls_back_to_raw_z(node):
+    """orientation_covariance[0] == -1 should fall back to raw z regardless of quaternion."""
+    node.imu_callback(make_imu_full(az=GRAVITY, qx=0.5, qy=0.5, qz=0.5, qw=0.5,
+                                    orientation_known=False))
+    node.depth_callback(make_depth(10.0))
+    node.prev_time -= 0.1
+    node.depth_callback(make_depth(10.0))
+
+    assert abs(node.v_fused) < 1e-6
