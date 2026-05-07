@@ -24,15 +24,19 @@ how it works:
         v_fused = alpha * v_imu + (1 - alpha) * v_depth
 
 parameters:
-    alpha   (float, default 0.98) - filter coefficient/constant. a high alpha means we trust the IMU more at fast timescales.
-                                    a low alpha means we trust the depth derivative more (this would be laggy but drift free).
-    max_dt  (float, default 1.0)  - reject gaps larger than these many seconds.
+    alpha       (float, default 0.98) - filter coefficient/constant. a high alpha means we trust the IMU more at fast timescales.
+                                        a low alpha means we trust the depth derivative more (this would be laggy but drift free).
+    max_dt      (float, default 1.0)  - reject gaps larger than these many seconds.
+    gravity     (float, default 9.81) - gravitational acceleration in m/s^2. tunable for different latitudes/altitudes.
+    depth_scale (float, default 1.0)  - scale factor applied to raw depth readings. use to convert sensor units to metres
+                                        (e.g. 0.001 for mm, 0.01 for cm).
 """
 
 import math
 
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import SensorDataQoS
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32
 
@@ -48,13 +52,21 @@ class FusedDataNode(Node):
         #some of the tunable parameters
         self.declare_parameter("alpha", 0.98)
         self.declare_parameter("max_dt", 1.0)
+        self.declare_parameter("gravity", GRAVITY)
+        self.declare_parameter("depth_scale", 1.0)
         self.alpha = self.get_parameter("alpha").value
         self.max_dt = self.get_parameter("max_dt").value
+        self.gravity = self.get_parameter("gravity").value
+        self.depth_scale = self.get_parameter("depth_scale").value
 
         if not (0.0 <= self.alpha <= 1.0):
             raise ValueError(f"alpha must be in [0, 1], got {self.alpha}")
         if self.max_dt <= 0.0:
             raise ValueError(f"max_dt must be positive, got {self.max_dt}")
+        if self.gravity <= 0.0:
+            raise ValueError(f"gravity must be positive, got {self.gravity}")
+        if self.depth_scale <= 0.0:
+            raise ValueError(f"depth_scale must be positive, got {self.depth_scale}")
 
         #the filter state
         self.v_fused = 0.0
@@ -66,8 +78,8 @@ class FusedDataNode(Node):
         self.latest_imu_time = None
 
         #the subscribers and publishers
-        self.create_subscription(Imu, "/imu/data", self.imu_callback, 10)
-        self.create_subscription(Float32, "/depth", self.depth_callback, 10)
+        self.create_subscription(Imu, "/imu/data", self.imu_callback, SensorDataQoS())
+        self.create_subscription(Float32, "/depth", self.depth_callback, SensorDataQoS())
         self.vel_pub = self.create_publisher(Float32, "/vertical_velocity", 10)
         self.vel_depth_pub = self.create_publisher(Float32, "/vertical_velocity/depth", 10)
         self.vel_imu_pub = self.create_publisher(Float32, "/vertical_velocity/imu", 10)
@@ -87,6 +99,7 @@ class FusedDataNode(Node):
         current_depth = msg.data
         if not math.isfinite(current_depth):
             return
+        current_depth *= self.depth_scale
 
         current_time = self.get_clock().now().nanoseconds * 1e-9
 
@@ -124,7 +137,7 @@ class FusedDataNode(Node):
         #we'll subtract gravity because the IMU reads 9.81 m/s^2 at rest
         if not math.isfinite(self.latest_imu.linear_acceleration.z):
             return
-        a_z = self.latest_imu.linear_acceleration.z - GRAVITY
+        a_z = self.latest_imu.linear_acceleration.z - self.gravity
         v_imu = self.v_fused + a_z * dt
 
         #the complementary filter
