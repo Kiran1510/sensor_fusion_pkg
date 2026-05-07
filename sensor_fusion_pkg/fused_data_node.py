@@ -29,6 +29,8 @@ parameters:
     max_dt  (float, default 1.0)  - reject gaps larger than these many seconds.
 """
 
+import math
+
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Imu
@@ -83,6 +85,9 @@ class FusedDataNode(Node):
             return
 
         current_depth = msg.data
+        if not math.isfinite(current_depth):
+            return
+
         current_time = self.get_clock().now().nanoseconds * 1e-9
 
         #if the IMU has gone silent, reset rather than fusing with stale acceleration
@@ -117,6 +122,8 @@ class FusedDataNode(Node):
 
         #the IMU derived velocity (smooth but drifts if not corrected)
         #we'll subtract gravity because the IMU reads 9.81 m/s^2 at rest
+        if not math.isfinite(self.latest_imu.linear_acceleration.z):
+            return
         a_z = self.latest_imu.linear_acceleration.z - GRAVITY
         v_imu = self.v_fused + a_z * dt
 

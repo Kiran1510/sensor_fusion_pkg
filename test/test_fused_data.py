@@ -34,6 +34,15 @@ def make_depth(value):
     return msg
 
 
+class _MessageCapture:
+    """Drop-in replacement for a publisher that records the last message."""
+    def __init__(self):
+        self.last_msg = None
+
+    def publish(self, msg):
+        self.last_msg = msg
+
+
 
 #fixtures
 
@@ -200,6 +209,78 @@ def test_stale_imu_resets_filter(node):
 
     assert node.v_fused == 0.0
     assert node.latest_imu is None
+
+
+def test_raw_depth_publisher_value(node):
+    """vel_depth_pub should publish the depth-derived velocity."""
+    capture = _MessageCapture()
+    node.vel_depth_pub = capture
+
+    node.imu_callback(make_imu(GRAVITY))
+    node.depth_callback(make_depth(10.0))
+    node.prev_time -= 0.1
+
+    prev_time_before = node.prev_time
+    node.depth_callback(make_depth(12.0))
+    actual_dt = node.prev_time - prev_time_before
+
+    expected_v_depth = (12.0 - 10.0) / actual_dt
+    assert capture.last_msg.data == pytest.approx(expected_v_depth)
+
+
+def test_raw_imu_publisher_value(node):
+    """vel_imu_pub should publish the IMU-integrated velocity."""
+    capture = _MessageCapture()
+    node.vel_imu_pub = capture
+
+    a_z = GRAVITY + 1.0  #1 m/s^2 net upward acceleration
+    node.imu_callback(make_imu(a_z))
+    node.depth_callback(make_depth(10.0))
+    node.prev_time -= 0.2
+
+    prev_time_before = node.prev_time
+    node.depth_callback(make_depth(10.0))
+    actual_dt = node.prev_time - prev_time_before
+
+    expected_v_imu = 0.0 + (a_z - GRAVITY) * actual_dt  #v_prev=0
+    assert capture.last_msg.data == pytest.approx(expected_v_imu)
+
+
+def test_nan_depth_is_ignored(node):
+    """a NaN depth reading should leave filter state unchanged."""
+    node.imu_callback(make_imu(GRAVITY))
+    node.depth_callback(make_depth(10.0))
+    node.prev_time -= 0.1
+    node.v_fused = 1.5
+
+    node.depth_callback(make_depth(float("nan")))
+
+    assert node.v_fused == 1.5
+
+
+def test_inf_depth_is_ignored(node):
+    """an Inf depth reading should leave filter state unchanged."""
+    node.imu_callback(make_imu(GRAVITY))
+    node.depth_callback(make_depth(10.0))
+    node.prev_time -= 0.1
+    node.v_fused = 1.5
+
+    node.depth_callback(make_depth(float("inf")))
+
+    assert node.v_fused == 1.5
+
+
+def test_nan_imu_acceleration_is_ignored(node):
+    """a NaN IMU acceleration should leave filter state unchanged."""
+    node.imu_callback(make_imu(GRAVITY))
+    node.depth_callback(make_depth(10.0))
+    node.prev_time -= 0.1
+    node.v_fused = 1.5
+
+    node.imu_callback(make_imu(float("nan")))
+    node.depth_callback(make_depth(10.5))
+
+    assert node.v_fused == 1.5
 
 
 def test_alpha_parameter_default(node):
