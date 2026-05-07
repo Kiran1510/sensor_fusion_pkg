@@ -22,7 +22,7 @@ setup(
     install_requires=["setuptools"],
     zip_safe=True,
     maintainer="Kiran Sairam",
-    maintainer_email="kiransairam1@gmail.com.com",
+    maintainer_email="kiransairam1@gmail.com",
     description=(
         "Fuses IMU and depth sensor data via a complementary filter "
         "to estimate vertical velocity."

@@ -3,8 +3,6 @@ FROM ros:jazzy AS builder
 
 RUN apt-get update && apt-get install -y \
     python3-colcon-common-extensions \
-    python3-pip \
-    ros-jazzy-message-filters \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /ros2_ws
@@ -21,10 +19,6 @@ RUN . /opt/ros/jazzy/setup.sh && \
 
 #stage 2, Runtime
 FROM ros:jazzy
-
-RUN apt-get update && apt-get install -y \
-    ros-jazzy-message-filters \
-    && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /ros2_ws/install /ros2_ws/install
 

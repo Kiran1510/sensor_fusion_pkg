@@ -117,7 +117,7 @@ def test_descending_gives_positive_velocity(node):
     node.imu_callback(make_imu(GRAVITY))
     node.depth_callback(make_depth(10.0))
 
-    node.prev_time -= 0.5  #simulate 1 second passing
+    node.prev_time -= 0.5  #simulate 0.5 seconds passing
 
     node.depth_callback(make_depth(11.0))  #descended 1 meter
 
@@ -148,6 +148,56 @@ def test_stale_dt_resets_filter(node):
     node.depth_callback(make_depth(10.0))
 
     assert node.v_fused == 0.0
+
+
+def test_negative_dt_resets_filter(node):
+    """a dt of zero or less should reset v_fused to zero."""
+    node.imu_callback(make_imu(GRAVITY))
+    node.depth_callback(make_depth(10.0))
+
+    #advance prev_time into the future so the computed dt is negative
+    node.prev_time += 5.0
+    node.v_fused = 3.0
+
+    node.depth_callback(make_depth(10.0))
+
+    assert node.v_fused == 0.0
+
+
+def test_filter_blend_matches_equation(node):
+    """v_fused should be exactly alpha * v_imu + (1 - alpha) * v_depth."""
+    import pytest as _pytest
+    dt = 0.1
+    depth_1, depth_2 = 10.0, 11.0
+
+    node.imu_callback(make_imu(GRAVITY))  #compensated a_z = 0
+    node.depth_callback(make_depth(depth_1))
+    node.prev_time -= dt
+
+    node.depth_callback(make_depth(depth_2))
+
+    v_depth = (depth_2 - depth_1) / dt
+    v_imu = 0.0 + (GRAVITY - GRAVITY) * dt  #v_prev=0, a_z_compensated=0
+    expected = node.alpha * v_imu + (1.0 - node.alpha) * v_depth
+
+    assert node.v_fused == _pytest.approx(expected)
+
+
+def test_stale_imu_resets_filter(node):
+    """if the IMU has been silent for longer than max_dt, v_fused should reset."""
+    node.imu_callback(make_imu(GRAVITY))
+    node.depth_callback(make_depth(10.0))
+
+    node.prev_time -= 0.1  #valid depth dt
+    node.v_fused = 3.0
+
+    #make the IMU timestamp look stale (beyond max_dt = 1.0)
+    node.latest_imu_time -= 5.0
+
+    node.depth_callback(make_depth(10.0))
+
+    assert node.v_fused == 0.0
+    assert node.latest_imu is None
 
 
 def test_alpha_parameter_default(node):

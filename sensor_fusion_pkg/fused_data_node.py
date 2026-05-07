@@ -40,12 +40,17 @@ class FusedDataNode(Node):
 
     def __init__(self):
         super().__init__("fused_data")
-        
+
         #some of the tunable parameters
         self.declare_parameter("alpha", 0.98)
         self.declare_parameter("max_dt", 1.0)
         self.alpha = self.get_parameter("alpha").value
         self.max_dt = self.get_parameter("max_dt").value
+
+        if not (0.0 <= self.alpha <= 1.0):
+            raise ValueError(f"alpha must be in [0, 1], got {self.alpha}")
+        if self.max_dt <= 0.0:
+            raise ValueError(f"max_dt must be positive, got {self.max_dt}")
 
         #the filter state
         self.v_fused = 0.0
@@ -54,6 +59,7 @@ class FusedDataNode(Node):
 
         #the latest IMU reading will be stored here until a depth message arrives
         self.latest_imu = None
+        self.latest_imu_time = None
 
         #the subscribers and publisher
         self.create_subscription(Imu, "/imu/data", self.imu_callback, 10)
@@ -65,6 +71,7 @@ class FusedDataNode(Node):
     def imu_callback(self, msg):
         #we'll just store the latest IMU message. the sensor fusion happens in depth_callback.
         self.latest_imu = msg
+        self.latest_imu_time = self.get_clock().now().nanoseconds * 1e-9
 
     def depth_callback(self, msg):
         #we'll need an IMU reading before we can fuse anything
@@ -73,6 +80,17 @@ class FusedDataNode(Node):
 
         current_depth = msg.data
         current_time = self.get_clock().now().nanoseconds * 1e-9
+
+        #if the IMU has gone silent, reset rather than fusing with stale acceleration
+        imu_age = current_time - self.latest_imu_time
+        if imu_age > self.max_dt:
+            self.get_logger().warning(f"IMU data stale ({imu_age:.3f}s). Resetting.")
+            self.v_fused = 0.0
+            self.prev_depth = None
+            self.prev_time = None
+            self.latest_imu = None
+            self.latest_imu_time = None
+            return
 
         #the first message. we initialise the state and wait for the next one
         if self.prev_time is None:
@@ -84,7 +102,7 @@ class FusedDataNode(Node):
 
         #we'll skip readings if time gap is invalid or too large (eg. after a sensor dropout)
         if dt <= 0.0 or dt > self.max_dt:
-            self.get_logger().warn(f"Skipping: dt={dt:.3f}s out of range. Resetting.")
+            self.get_logger().warning(f"Skipping: dt={dt:.3f}s out of range. Resetting.")
             self.prev_depth = current_depth
             self.prev_time = current_time
             self.v_fused = 0.0
