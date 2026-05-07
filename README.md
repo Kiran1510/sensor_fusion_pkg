@@ -66,10 +66,10 @@ Positive velocity values are shown when descending and negative velocity when as
 
 ## Parameters
 
-| Parameter | Type | Default | Description |
-|---|---|---|---|
-| `alpha` | float | `0.98` | Complementary filter coefficient. Higher values make the filter trust the IMU more. |
-| `max_dt` | float | `1.0` | Maximum allowed time gap between messages (seconds). Larger gaps are treated as sensor data failure and reset the filter. |
+| Parameter | Type | Default | Valid range | Description |
+|---|---|---|---|---|
+| `alpha` | float | `0.98` | `[0.0, 1.0]` | Complementary filter coefficient. Higher values make the filter trust the IMU more. |
+| `max_dt` | float | `1.0` | `> 0` | Maximum allowed time gap between messages (seconds). Larger gaps are treated as sensor data failure and reset the filter. If the IMU stops publishing for longer than this, the filter also resets and waits for a fresh IMU reading rather than fusing with stale acceleration data. |
 
 ---
 
@@ -104,6 +104,8 @@ ros2 launch sensor_fusion_pkg fused_data.launch.py alpha:=0.95 max_dt:=0.5
 ```
 
 ### Test
+
+Run from the workspace root after sourcing:
 
 ```bash
 pytest src/sensor_fusion_pkg/test/test_fused_data.py -v
@@ -186,3 +188,7 @@ The filter computes `dt` from the wall clock time on every update, so it automat
 Sensor dropout followed by a sudden large `dt` would cause a very large spike in velocity readings. `max_dt` is sort of a safeguard against this by resetting the filter's state whenever the time gap is too large.
 
 Making it a parameter means it can be tuned at launch time for different sensors without modifying any code.
+
+**Why wall-clock time instead of IMU header timestamps?**
+
+The `std_msgs/Float32` depth message has no header, so there is no depth timestamp to synchronize against. Using wall clock arrival time (`get_clock().now()`) for both sensors keeps the time domain consistent and avoids unrequired dependency on the IMU's clock source or timestamp format, which changes depending on the product vendor.
