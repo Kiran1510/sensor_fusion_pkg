@@ -61,7 +61,7 @@ All logic lives in a single node class `FusedDataNode` ([sensor_fusion_pkg/fused
 
 **Callback design (important):** Fusion is depth-triggered, not time-triggered.
 - `imu_callback` stores the latest `Imu` message in `self.latest_imu` and records the wall-clock arrival time in `self.latest_imu_time`.
-- `depth_callback` does all the work: checks for stale IMU data, reads `self.latest_imu`, computes `dt` from wall-clock time (`get_clock().now()`), runs the complementary filter, and publishes.
+- `depth_callback` does all the work: checks for stale IMU data, reads `self.latest_imu`, computes `dt` from wall-clock time (`get_clock().now()`), runs the complementary filter, and publishes to all three topics (`/vertical_velocity`, `/vertical_velocity/depth`, `/vertical_velocity/imu`).
 
 `dt` is wall-clock time between consecutive depth messages — not derived from message header timestamps. This avoids any dependency on the IMU's timestamp format or clock source, and adapts automatically to whatever rate the depth sensor publishes at. A `TimeSynchronizer` was intentionally avoided to keep things simple.
 
