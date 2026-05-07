@@ -36,7 +36,7 @@ import math
 
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import SensorDataQoS
+from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32
 
@@ -78,8 +78,8 @@ class FusedDataNode(Node):
         self.latest_imu_time = None
 
         #the subscribers and publishers
-        self.create_subscription(Imu, "/imu/data", self.imu_callback, SensorDataQoS())
-        self.create_subscription(Float32, "/depth", self.depth_callback, SensorDataQoS())
+        self.create_subscription(Imu, "/imu/data", self.imu_callback, qos_profile_sensor_data)
+        self.create_subscription(Float32, "/depth", self.depth_callback, qos_profile_sensor_data)
         self.vel_pub = self.create_publisher(Float32, "/vertical_velocity", 10)
         self.vel_depth_pub = self.create_publisher(Float32, "/vertical_velocity/depth", 10)
         self.vel_imu_pub = self.create_publisher(Float32, "/vertical_velocity/imu", 10)
