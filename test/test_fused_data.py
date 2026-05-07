@@ -166,21 +166,23 @@ def test_negative_dt_resets_filter(node):
 
 def test_filter_blend_matches_equation(node):
     """v_fused should be exactly alpha * v_imu + (1 - alpha) * v_depth."""
-    import pytest as _pytest
-    dt = 0.1
     depth_1, depth_2 = 10.0, 11.0
 
     node.imu_callback(make_imu(GRAVITY))  #compensated a_z = 0
     node.depth_callback(make_depth(depth_1))
-    node.prev_time -= dt
+    node.prev_time -= 0.1
 
+    #capture prev_time before the call so we can recover the exact dt the node used
+    prev_time_before = node.prev_time
     node.depth_callback(make_depth(depth_2))
+    #after the callback, node.prev_time == current_time used internally
+    actual_dt = node.prev_time - prev_time_before
 
-    v_depth = (depth_2 - depth_1) / dt
-    v_imu = 0.0 + (GRAVITY - GRAVITY) * dt  #v_prev=0, a_z_compensated=0
+    v_depth = (depth_2 - depth_1) / actual_dt
+    v_imu = 0.0  #a_z_compensated = 0, v_prev = 0
     expected = node.alpha * v_imu + (1.0 - node.alpha) * v_depth
 
-    assert node.v_fused == _pytest.approx(expected)
+    assert node.v_fused == pytest.approx(expected)
 
 
 def test_stale_imu_resets_filter(node):
