@@ -300,3 +300,9 @@ With `use_header_stamps`, depth arrives as a `PointStamped` and both `dt` and th
 **Why `qos_profile_sensor_data` on the subscriptions?**
 
 Most hardware IMU and depth sensor drivers publish with best-effort, volatile QoS (`qos_profile_sensor_data`). ROS2 silently drops messages when the publisher and subscriber QoS profiles are incompatible, so subscribing with the default reliable profile would result in the node receiving nothing from real hardware without any error being logged.
+
+---
+
+## License
+
+Licensed under the GNU General Public License v3.0 (`GPL-3.0-only`). See [LICENSE](LICENSE) for the full text.
