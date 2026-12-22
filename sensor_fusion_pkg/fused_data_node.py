@@ -3,15 +3,15 @@
 vertical velocity estimator using a complementary filter.
 
 subscribes to:
-    /imu/data  (sensor_msgs/Imu)    - IMU linear acceleration in m/s^2
-    /depth     (std_msgs/Float32)       - depth reading in meters
+    /imu/data  (sensor_msgs/Imu)    - IMU linear acceleration in m/s^2 and orientation
+    /depth     (std_msgs/Float32)       - depth reading in meters, increasing downward
 
 publishes to:
     /vertical_velocity        (std_msgs/Float32) - complementary filter estimate (m/s)
     /vertical_velocity/depth  (std_msgs/Float32) - raw depth-derived velocity (m/s)
     /vertical_velocity/imu    (std_msgs/Float32) - raw IMU-integrated velocity (m/s)
 
-    positive = descending, negative = ascending
+    all three are z-up (REP-103): positive = ascending, negative = descending
 
 how it works:
     depth differentiation alone is noisy. IMU integration alone drifts over time.
@@ -19,9 +19,14 @@ how it works:
     while disregarding their disadvantages, since IMU handles fast changes, and
     depth derivative corrects long term drift.
 
-        v_depth = (depth_now - depth_prev) / dt
-        v_imu   = v_prev + (a_z - 9.81) * dt
-        v_fused = alpha * v_imu + (1 - alpha) * v_depth
+        a_z_world = third row of R(q) . linear_acceleration   (sensor frame -> world frame)
+        v_depth   = -(depth_now - depth_prev) / dt             (negated: depth increases downward)
+        v_imu     = v_prev + (a_z_world - gravity) * dt
+        v_fused   = alpha * v_imu + (1 - alpha) * v_depth
+
+    R(q) is the rotation matrix of the IMU orientation quaternion. if the IMU has no orientation
+    (orientation_covariance[0] == -1) or sends a zero quaternion, the raw sensor z is used instead,
+    which assumes the IMU is level, and a warning is logged once.
 
 parameters:
     alpha       (float, default 0.98) - filter coefficient/constant. a high alpha means we trust the IMU more at fast timescales.

@@ -4,13 +4,16 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this package does
 
-A ROS2 Jazzy Python package that estimates vertical velocity by fusing IMU (`/imu/data`) and depth sensor (`/depth`) data with a complementary filter, publishing to `/vertical_velocity`. Positive velocity = descending.
+A ROS2 Jazzy Python package that estimates vertical velocity by fusing IMU (`/imu/data`) and depth sensor (`/depth`) data with a complementary filter, publishing to `/vertical_velocity`. All published velocities are z-up (REP-103): positive = ascending, negative = descending. Depth is assumed to increase downward.
 
 ```
-v_depth = (depth_now - depth_prev) / dt
-v_imu   = v_prev + (a_z - gravity) * dt
-v_fused = alpha * v_imu + (1 - alpha) * v_depth
+a_z_world = third row of R(q) . linear_acceleration   # sensor frame -> world frame
+v_depth   = -(depth_now - depth_prev) / dt             # negated so it is z-up like the IMU term
+v_imu     = v_prev + (a_z_world - gravity) * dt
+v_fused   = alpha * v_imu + (1 - alpha) * v_depth
 ```
+
+`world_z_acceleration()` computes `a_z_world` from the (normalised) IMU `orientation` quaternion. If `orientation_covariance[0] == -1` or the quaternion is all zeros, it falls back to the raw sensor z (assumes the IMU is level) and logs a warning once (`self.warned_no_orientation`).
 
 Key parameters (tunable at launch, no code change needed):
 - `alpha` (default `0.98`): higher = trust IMU more for fast dynamics
@@ -95,7 +98,7 @@ When testing the exact filter blend, compute the expected value using the actual
 prev_time_before = node.prev_time        # capture after the test decrement
 node.depth_callback(make_depth(value))
 actual_dt = node.prev_time - prev_time_before  # node sets prev_time = current_time after fusion
-expected = node.alpha * v_imu + (1 - node.alpha) * ((depth_2 - depth_1) / actual_dt)
+expected = node.alpha * v_imu + (1 - node.alpha) * ((depth_1 - depth_2) / actual_dt)  # z-up: depth increase is negative
 ```
 
 ## CI
