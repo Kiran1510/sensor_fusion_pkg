@@ -52,13 +52,18 @@ sensor_fusion_pkg/
 │       └── ci.yml               # github actions CI
 ├── resource/
 │   └── sensor_fusion_pkg        # ament resource index marker
+├── media/                       # docker build screenshots
 ├── package.xml
 ├── setup.py
 ├── setup.cfg
 ├── CMakeLists.txt
 ├── Dockerfile
 ├── entrypoint.sh
-└── .dockerignore
+├── .dockerignore
+├── .gitignore
+├── CLAUDE.md
+├── LICENSE                      # GNU GPL v3
+└── README.md
 ```
 
 ---
@@ -180,9 +185,54 @@ Unit tests run automatically during the Docker build. If any test fails, the bui
 
 ### Test Results
 
-![Pytest Results](media/pytest.png)
+The pytest step of a Docker build of this package:
 
-Pytest Results shown above.
+```text
+============================= test session starts ==============================
+platform linux -- Python 3.12.3, pytest-7.4.4, pluggy-1.4.0 -- /usr/bin/python3
+...
+collecting ... collected 37 items
+
+src/sensor_fusion_pkg/test/test_fused_data.py::test_node_initialises PASSED [  2%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_imu_callback_stores_message PASSED [  5%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_depth_callback_ignored_without_imu PASSED [  8%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_first_depth_message_initialises_state PASSED [ 10%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_stationary_velocity_is_near_zero PASSED [ 13%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_descending_gives_negative_velocity PASSED [ 16%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_ascending_gives_positive_velocity PASSED [ 18%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_depth_and_imu_velocities_agree_in_sign PASSED [ 21%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_stale_dt_resets_filter PASSED [ 24%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_negative_dt_resets_filter PASSED [ 27%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_filter_blend_matches_equation PASSED [ 29%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_stale_imu_resets_filter PASSED [ 32%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_raw_depth_publisher_value PASSED [ 35%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_raw_imu_publisher_value PASSED [ 37%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_nan_depth_is_ignored PASSED [ 40%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_inf_depth_is_ignored PASSED [ 43%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_nan_imu_acceleration_is_ignored PASSED [ 45%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_depth_scale_applied PASSED [ 48%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_gravity_compensation_uses_parameter PASSED [ 51%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_tilted_stationary_imu_gives_zero_velocity PASSED [ 54%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_non_unit_quaternion_is_normalised PASSED [ 56%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_constant_vertical_acceleration_integrates_exactly PASSED [ 59%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_missing_orientation_falls_back_to_raw_z_and_warns_once PASSED [ 62%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_zero_quaternion_falls_back_to_raw_z PASSED [ 64%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_alpha_parameter_default PASSED [ 67%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_max_dt_parameter_default PASSED [ 70%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_gravity_parameter_default PASSED [ 72%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_depth_scale_parameter_default PASSED [ 75%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_use_header_stamps_parameter_default PASSED [ 78%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_frame_id_parameter_default PASSED [ 81%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_default_mode_has_no_stamped_topics PASSED [ 83%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_stamped_mode_swaps_depth_topic PASSED [ 86%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_stamped_dt_comes_from_header_stamps PASSED [ 89%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_stamped_duplicate_stamp_is_rejected PASSED [ 91%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_stamped_out_of_order_stamp_is_rejected PASSED [ 94%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_stamped_stale_imu_resets_filter PASSED [ 97%]
+src/sensor_fusion_pkg/test/test_fused_data.py::test_stamped_output_carries_depth_stamp_and_frame_id PASSED [100%]
+
+============================== 37 passed in 0.51s ==============================
+```
 
 ![Docker Build 1](media/image_1.png)
 
@@ -224,7 +274,7 @@ A complementary filter will get the same thing done by fusing IMU and depth with
 
 The filter doesn't estimate attitude itself. It relies on the IMU driver's `orientation` to rotate the accelerometer reading into the world frame, removes gravity from the world z axis, and only then integrates, so pitching or rolling doesn't show up as vertical acceleration. If the driver reports no orientation, it falls back to the raw sensor z axis (correct only while level). Both inputs are converted to the same z-up sign before they are blended.
 
-Given that the requirements state that code clarity is more important than the complexity of algorithm, this works better.
+The design priority is code clarity over algorithmic complexity: a single tunable parameter is easier to read, test and tune than a set of noise covariances.
 
 **Why two separate callbacks instead of a time synchronizer?**
 
@@ -232,7 +282,7 @@ A `message_filters.ApproximateTimeSynchronizer` would pair messages by timestamp
 
 Instead, the IMU callback stores the latest reading and the depth callback triggers fusion using that reading.
 
-The filter computes `dt` between consecutive depth samples on every update, from their arrival times by default or from their header stamps with `use_header_stamps`, so it adapts to whatever rate the sensors publish at without hardcoding any frequencies. (I've worked with IMUs and 40Hz is a standard rate)
+The filter computes `dt` between consecutive depth samples on every update, from their arrival times by default or from their header stamps with `use_header_stamps`, so it adapts to whatever rate the sensors publish at without hardcoding any frequencies. The IMU rate (typically anywhere from 100 Hz to 1 kHz) doesn't enter `dt` at all; the latest IMU message only has to be no more than `max_dt` older than the depth sample.
 
 **Why is `max_dt` a parameter?**
 
