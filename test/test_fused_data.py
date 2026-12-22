@@ -9,6 +9,11 @@ and call the callbacks manually with fake messages.
 """
 
 import math
+import select
+import signal
+import subprocess
+import sys
+import time
 
 from geometry_msgs.msg import PointStamped
 import pytest
@@ -803,3 +808,32 @@ def test_stamped_imu_buffer_is_bounded_without_depth(stamped_node):
         stamped_node.imu_callback(make_stamped_imu(GRAVITY, 100 + sec, nanosec))
 
     assert len(stamped_node.imu_samples) <= 2 * 100 * stamped_node.max_dt + 2
+
+
+def test_main_exits_cleanly_on_sigint():
+    """
+    ctrl-c (SIGINT) should stop the node with exit code 0 and no traceback.
+
+    main() runs in a separate process, because the signal handling and shutdown it does can't be
+    exercised by calling callbacks in this one.
+    """
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "from sensor_fusion_pkg.fused_data_node import main; main()"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        #wait for the startup log line, then give main() a moment to get into rclpy.spin(). the line
+        #is logged in the constructor, and a signal that lands while rclpy is still building its
+        #executor is an rclpy startup race, not the shutdown this test is about
+        ready, _, _ = select.select([proc.stdout], [], [], 10.0)
+        assert ready, "node did not start within 10 s"
+        assert "fused_data node started" in proc.stdout.readline()
+        time.sleep(1.0)
+
+        proc.send_signal(signal.SIGINT)
+        output, _ = proc.communicate(timeout=10.0)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+
+    assert proc.returncode == 0, output
+    assert "Traceback" not in output

@@ -60,6 +60,7 @@ import math
 
 from geometry_msgs.msg import PointStamped, TwistStamped
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu
@@ -336,11 +337,13 @@ def main(args=None):
     node = FusedDataNode()
     try:
         rclpy.spin(node)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        #on ctrl-c rclpy's signal handler has usually shut the context down already, and calling
+        #rclpy.shutdown() again raises an RCLError, so only shut down if it hasn't happened yet
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":
