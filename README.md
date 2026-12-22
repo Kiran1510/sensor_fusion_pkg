@@ -105,7 +105,7 @@ By default the node times every sample by when it arrives on its own clock (`get
 - `/depth/stamped` (`geometry_msgs/PointStamped`) replaces `/depth`. `point.z` is the depth in metres, positive downward, the same as `/depth`, and `depth_scale` still applies. `point.x` and `point.y` are ignored.
 - `dt` is the difference between consecutive depth header stamps.
 - The IMU age is the depth stamp minus the latest IMU `header.stamp`. If it exceeds `max_dt`, the filter resets, as it does by default.
-- A depth stamp equal to or older than the previous one gives `dt <= 0`, so duplicate and out-of-order messages are rejected and the filter resets.
+- A depth stamp equal to the previous one is a duplicate. It is skipped with a warning, and the filter carries on from the last good sample. A stamp older than the previous one (out of order) gives `dt < 0` and resets the filter, as does a gap above `max_dt`.
 - The estimate is also published as a `geometry_msgs/TwistStamped` on `/vertical_velocity/stamped`. `twist.linear.z` is `v_fused` (z-up), `header.stamp` is the depth sample's stamp and `header.frame_id` is the `frame_id` parameter. The other twist fields are always zero. The three `Float32` topics are still published.
 
 Fusion still runs once per depth sample with the latest IMU message, the same as in the default mode.

@@ -176,8 +176,14 @@ class FusedDataNode(Node):
 
         dt = current_time - self.prev_time
 
+        #in stamped mode, a depth stamp equal to the previous one is a repeat of that sample, so we
+        #skip it and keep the filter running. an older (out-of-order) stamp still resets below
+        if stamp is not None and dt == 0.0:
+            self.get_logger().warning("Skipping depth sample with a duplicate stamp.")
+            return
+
         #we'll skip readings if time gap is invalid or too large (eg. after a sensor dropout).
-        #in stamped mode, dt <= 0 also catches duplicate and out-of-order stamps
+        #in stamped mode, dt < 0 here means an out-of-order stamp
         if dt <= 0.0 or dt > self.max_dt:
             self.get_logger().warning(f"Skipping: dt={dt:.3f}s out of range. Resetting.")
             self.prev_depth = current_depth

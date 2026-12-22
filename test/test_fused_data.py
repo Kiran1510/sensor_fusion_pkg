@@ -585,25 +585,37 @@ def test_stamped_dt_comes_from_header_stamps(stamped_node):
     assert imu_capture.last_msg.data == pytest.approx(v_imu)
 
 
-def test_stamped_duplicate_stamp_is_rejected(stamped_node):
-    """a depth stamp equal to the previous one gives dt = 0, so the filter resets and publishes nothing."""
+def test_stamped_duplicate_stamp_is_skipped_without_reset(stamped_node):
+    """
+    a depth stamp equal to the previous one is skipped: nothing is published and the filter keeps
+    its state, so the next sample is fused against the last good one.
+    """
     capture = _MessageCapture()
     stamped_capture = _MessageCapture()
+    depth_capture = _MessageCapture()
     stamped_node.vel_pub = capture
     stamped_node.vel_stamped_pub = stamped_capture
+    stamped_node.vel_depth_pub = depth_capture
 
     stamped_node.imu_callback(make_stamped_imu(GRAVITY, 100))
     stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 100))
     stamped_node.depth_stamped_callback(make_stamped_depth(11.0, 100, 500_000_000))
-    assert stamped_node.v_fused != 0.0
+    v_before = stamped_node.v_fused
+    assert v_before != 0.0
     capture.last_msg = None
     stamped_capture.last_msg = None
 
+    stamped_node.imu_callback(make_stamped_imu(GRAVITY, 100, 500_000_000))
     stamped_node.depth_stamped_callback(make_stamped_depth(12.0, 100, 500_000_000))  #same stamp again
 
-    assert stamped_node.v_fused == 0.0
+    assert stamped_node.v_fused == v_before
+    assert stamped_node.prev_depth == 11.0
     assert capture.last_msg is None
     assert stamped_capture.last_msg is None
+
+    #the next sample is 0.5 s and 0.5 m deeper than the last good one, so v_depth = -1.0 m/s
+    stamped_node.depth_stamped_callback(make_stamped_depth(11.5, 101))
+    assert depth_capture.last_msg.data == pytest.approx(-1.0)
 
 
 def test_stamped_out_of_order_stamp_is_rejected(stamped_node):

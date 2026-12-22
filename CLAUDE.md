@@ -85,7 +85,8 @@ By default `dt` is the arrival-time difference between consecutive depth message
 - `self.vel_stamped_pub` — the `TwistStamped` publisher, `None` unless `use_header_stamps` is set
 
 **Reset conditions:**
-- `dt <= 0` or `dt > max_dt`: re-initializes `prev_depth`/`prev_time` to current values, sets `v_fused = 0.0`, does not publish. In stamped mode `dt <= 0` also catches duplicate and out-of-order stamps.
+- Stamped mode only, `dt == 0` (a duplicate depth stamp): the sample is skipped with a warning. No reset, no publish, state untouched.
+- `dt <= 0` or `dt > max_dt`: re-initializes `prev_depth`/`prev_time` to current values, sets `v_fused = 0.0`, does not publish. In stamped mode `dt < 0` means an out-of-order stamp.
 - IMU age `> max_dt`: full state reset — clears `latest_imu`, `latest_imu_time`, `prev_depth`, `prev_time`, sets `v_fused = 0.0`. Node waits for a fresh IMU message before fusing again.
 
 **Subscriptions** use `qos_profile_sensor_data` (best effort, volatile) to match the QoS profile that hardware IMU and depth drivers typically publish with. A mismatch would silently drop all incoming messages.
