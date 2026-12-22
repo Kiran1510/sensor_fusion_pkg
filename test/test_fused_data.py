@@ -676,3 +676,130 @@ def test_stamped_output_carries_depth_stamp_and_frame_id(stamped_node):
     assert msg.header.frame_id == "map"
     assert msg.twist.linear.z == stamped_node.v_fused
     assert msg.twist.linear.z > 0.0  #ascending is positive (z-up)
+
+
+def test_default_mode_does_not_buffer_imu_samples(node):
+    """the default mode keeps only the latest IMU message, so nothing goes into the stamped mode buffer."""
+    for _ in range(3):
+        node.imu_callback(make_imu(GRAVITY))
+    assert node.imu_samples == []
+
+
+def test_stamped_mode_integrates_every_imu_sample(stamped_node):
+    """
+    in stamped mode the IMU term integrates every sample between depth stamps, each held until the
+    next sample's stamp.
+
+    a 100 Hz IMU pitched 30 deg measures a vertical acceleration that steps up by 0.1 m/s^2 every
+    sample (0, 0.1, ... 2.0 m/s^2), with depth at 20 Hz. alpha = 1.0 makes v_fused equal v_imu, so
+    after each depth sample it should be the sum of acceleration * 0.01 s over every earlier IMU
+    sample: 0.19 m/s after 0.2 s. holding the latest sample over each depth interval would give
+    0.25 m/s.
+    """
+    stamped_node.alpha = 1.0
+    capture = _MessageCapture()
+    stamped_node.vel_imu_pub = capture
+
+    expected = 0.0
+    for k in range(21):  #IMU samples at 100.00, 100.01, ... 100.20 s
+        a = 0.1 * k
+        msg = make_tilted_imu("y", 30.0, f_up=GRAVITY + a)
+        msg.header.stamp.sec, msg.header.stamp.nanosec = 100, k * 10_000_000
+        stamped_node.imu_callback(msg)
+        if k % 5 == 0:  #depth samples at 100.00, 100.05, ... 100.20 s
+            stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 100, k * 10_000_000))
+            if k > 0:
+                assert stamped_node.v_fused == pytest.approx(expected, rel=1e-9)
+                assert capture.last_msg.data == pytest.approx(expected)
+        expected += a * 0.01
+
+    assert stamped_node.v_fused == pytest.approx(0.19, rel=1e-9)
+
+
+def test_stamped_integration_handles_varying_acceleration(stamped_node):
+    """
+    an acceleration that varies within each depth interval should integrate to the right velocity.
+
+    in every 0.05 s depth interval the 100 Hz IMU reads +1 m/s^2 for four samples and -4 m/s^2
+    for one, so the velocity change over each interval is exactly zero. holding the latest sample
+    over the interval would add +0.05 m/s per interval instead. the IMU also runs two samples ahead
+    of depth, as if depth arrived late, so samples stamped after a depth sample must be kept for
+    the next interval.
+    """
+    stamped_node.alpha = 1.0
+
+    def accel(k):
+        return -4.0 if k % 5 == 4 else 1.0
+
+    k = 0
+    for j in range(5):  #depth samples at 100.00, 100.05, ... 100.20 s
+        while k <= 5 * j + 2:
+            stamped_node.imu_callback(make_stamped_imu(GRAVITY + accel(k), 100, k * 10_000_000))
+            k += 1
+        stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 100, 5 * j * 10_000_000))
+        assert abs(stamped_node.v_fused) < 1e-9
+
+
+def test_stamped_integration_holds_samples_across_partial_intervals(stamped_node):
+    """
+    the newest IMU sample before a depth stamp covers the start of the next interval, and the last
+    sample in an interval is held up to the depth stamp when no later sample has arrived yet.
+    """
+    stamped_node.alpha = 1.0
+
+    stamped_node.imu_callback(make_stamped_imu(GRAVITY + 2.0, 99, 980_000_000))  #99.98 s
+    stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 100))
+    stamped_node.imu_callback(make_stamped_imu(GRAVITY + 4.0, 100, 10_000_000))  #100.01 s
+    stamped_node.imu_callback(make_stamped_imu(GRAVITY - 1.0, 100, 30_000_000))  #100.03 s
+    stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 100, 50_000_000))
+
+    #2 m/s^2 from 100.00 to 100.01 s, 4 m/s^2 to 100.03 s, then -1 m/s^2 held to 100.05 s
+    expected = 2.0 * 0.01 + 4.0 * 0.02 - 1.0 * 0.02
+    assert stamped_node.v_fused == pytest.approx(expected, rel=1e-9)
+
+
+def test_stamped_nan_imu_sample_is_skipped(stamped_node):
+    """a NaN IMU sample is dropped, so the sample before it is held over its slot."""
+    stamped_node.alpha = 1.0
+
+    stamped_node.imu_callback(make_stamped_imu(GRAVITY + 1.0, 100))
+    stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 100))
+    stamped_node.imu_callback(make_stamped_imu(float("nan"), 100, 20_000_000))
+    stamped_node.imu_callback(make_stamped_imu(GRAVITY + 1.0, 100, 40_000_000))
+    stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 100, 50_000_000))
+
+    assert stamped_node.v_fused == pytest.approx(1.0 * 0.05, rel=1e-9)
+
+
+def test_stamped_orientation_fallback_is_per_sample(stamped_node):
+    """
+    each IMU sample is rotated with its own orientation, or falls back to raw z if it has none.
+
+    the first sample is rolled 30 deg with a valid orientation. the second has a 30 deg roll in its
+    quaternion but orientation_covariance[0] == -1, so its raw z must be used as is.
+    """
+    stamped_node.alpha = 1.0
+
+    tilted = make_tilted_imu("x", 30.0, f_up=GRAVITY + 1.0)  #1 m/s^2 net upward acceleration
+    tilted.header.stamp.sec = 100
+    stamped_node.imu_callback(tilted)
+    stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 100))
+
+    no_orientation = make_stamped_imu(GRAVITY + 3.0, 100, 20_000_000)  #3 m/s^2 on raw z
+    no_orientation.orientation.x = math.sin(math.radians(15.0))
+    no_orientation.orientation.w = math.cos(math.radians(15.0))
+    no_orientation.orientation_covariance[0] = -1.0
+    stamped_node.imu_callback(no_orientation)
+    stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 100, 50_000_000))
+
+    assert stamped_node.v_fused == pytest.approx(1.0 * 0.02 + 3.0 * 0.03, rel=1e-9)
+    assert stamped_node.warned_no_orientation
+
+
+def test_stamped_imu_buffer_is_bounded_without_depth(stamped_node):
+    """if depth stops arriving, the IMU buffer keeps only about 2 * max_dt of samples."""
+    for k in range(500):  #5 s of 100 Hz IMU and no depth
+        sec, nanosec = divmod(k * 10_000_000, 1_000_000_000)
+        stamped_node.imu_callback(make_stamped_imu(GRAVITY, 100 + sec, nanosec))
+
+    assert len(stamped_node.imu_samples) <= 2 * 100 * stamped_node.max_dt + 2

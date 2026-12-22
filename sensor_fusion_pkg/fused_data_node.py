@@ -35,6 +35,12 @@ how it works:
     (orientation_covariance[0] == -1) or sends a zero quaternion, the raw sensor z is used instead,
     which assumes the IMU is level, and a warning is logged once.
 
+    by default v_imu uses the latest IMU sample over the whole depth interval. with use_header_stamps,
+    every IMU sample between the two depth stamps is integrated instead, each one held until the
+    next sample's stamp:
+
+        v_imu     = v_prev + sum over IMU samples of (a_z_world - gravity) * (time until the next sample)
+
 parameters:
     alpha       (float, default 0.98) - filter coefficient/constant. a high alpha means we trust the IMU more at fast timescales.
                                         a low alpha means we trust the depth derivative more (this would be laggy but drift free).
@@ -43,11 +49,13 @@ parameters:
     depth_scale (float, default 1.0)  - scale factor applied to raw depth readings. use to convert sensor units to metres
                                         (e.g. 0.001 for mm, 0.01 for cm).
     use_header_stamps (bool, default False) - time samples by their header stamps instead of their arrival time.
-                                              dt comes from consecutive /depth/stamped stamps and the IMU age is
-                                              the depth stamp minus the IMU stamp. useful for rosbag replay.
+                                              dt comes from consecutive /depth/stamped stamps, the IMU age is
+                                              the depth stamp minus the IMU stamp, and every IMU sample is
+                                              integrated by its stamp. useful for rosbag replay.
     frame_id    (string, default "odom") - header.frame_id of /vertical_velocity/stamped.
 """
 
+import bisect
 import math
 
 from geometry_msgs.msg import PointStamped, TwistStamped
@@ -104,6 +112,10 @@ class FusedDataNode(Node):
         self.latest_imu = None
         self.latest_imu_time = None
 
+        #stamped mode only: every IMU sample as (stamp in seconds, world frame z acceleration minus
+        #gravity), kept sorted by stamp so fuse() can integrate all of them between depth samples
+        self.imu_samples = []
+
         #set after we've warned that the IMU has no orientation, so the warning is only logged once
         self.warned_no_orientation = False
 
@@ -125,13 +137,26 @@ class FusedDataNode(Node):
         self.get_logger().info("fused_data node started.")
 
     def imu_callback(self, msg):
-        #we'll just store the latest IMU message. the sensor fusion happens in fuse().
-        #its time is the header stamp in stamped mode, otherwise its arrival time
-        self.latest_imu = msg
-        if self.use_header_stamps:
-            self.latest_imu_time = stamp_to_seconds(msg.header.stamp)
-        else:
+        #we'll just store the latest IMU message and its arrival time. the sensor fusion happens in fuse().
+        if not self.use_header_stamps:
+            self.latest_imu = msg
             self.latest_imu_time = self.get_clock().now().nanoseconds * 1e-9
+            return
+
+        #in stamped mode we also buffer every sample by its stamp, already rotated into the world
+        #frame with gravity removed, so fuse() can integrate all of them between depth samples.
+        #a non-finite sample is dropped, so the sample before it is held over its slot instead
+        a_z = self.world_z_acceleration(msg) - self.gravity
+        if not math.isfinite(a_z):
+            return
+        bisect.insort(self.imu_samples, (stamp_to_seconds(msg.header.stamp), a_z))
+        self.latest_imu = msg
+        self.latest_imu_time = self.imu_samples[-1][0]
+
+        #if depth stops arriving, fuse() never trims the buffer, so we bound it here. a valid depth
+        #interval is at most max_dt long, so unless the IMU stamps run more than max_dt ahead of the
+        #depth stamps, it never needs a sample older than 2 * max_dt before the newest one
+        self.drop_imu_samples_before(self.latest_imu_time - 2.0 * self.max_dt)
 
     def depth_callback(self, msg):
         #std_msgs/Float32 has no header, so the sample is timed by its arrival on the node's clock
@@ -166,6 +191,7 @@ class FusedDataNode(Node):
             self.prev_time = None
             self.latest_imu = None
             self.latest_imu_time = None
+            self.imu_samples.clear()
             return
 
         #the first message. we initialise the state and wait for the next one
@@ -200,11 +226,16 @@ class FusedDataNode(Node):
         #the accelerometer measures in the sensor frame, so we rotate the reading into the
         #world frame and take its vertical (z-up) component. we'll then subtract gravity because
         #a stationary IMU reads 9.81 m/s^2 upward in the world frame, whatever its tilt
-        a_z_world = self.world_z_acceleration(self.latest_imu)
-        if not math.isfinite(a_z_world):
-            return
-        a_z = a_z_world - self.gravity
-        v_imu = self.v_fused + a_z * dt
+        if stamp is None:
+            a_z_world = self.world_z_acceleration(self.latest_imu)
+            if not math.isfinite(a_z_world):
+                return
+            a_z = a_z_world - self.gravity
+            v_imu = self.v_fused + a_z * dt
+        else:
+            #in stamped mode imu_callback has already done that for every sample, so rather than
+            #holding the latest one over the whole interval we integrate all of them by their stamps
+            v_imu = self.v_fused + self.integrate_imu(self.prev_time, current_time)
 
         #the complementary filter
         self.v_fused = self.alpha * v_imu + (1.0 - self.alpha) * v_depth
@@ -235,6 +266,37 @@ class FusedDataNode(Node):
 
         self.prev_depth = current_depth
         self.prev_time = current_time
+        if stamp is not None:
+            #the samples up to this stamp are integrated. only the newest of them is still needed
+            self.drop_imu_samples_before(current_time)
+
+    def integrate_imu(self, t0, t1):
+        """
+        return the IMU velocity change from t0 to t1 in stamped mode, using every buffered sample.
+
+        each sample's acceleration is held from its stamp until the next sample's stamp. the newest
+        sample at or before t0 covers the start of the interval, and the last sample before t1 is
+        held up to t1, so the partial intervals at both ends are covered. samples stamped after t1
+        are left for the next interval. if no sample is at or before t0, the first one is held
+        back to t0.
+        """
+        first = bisect.bisect_right(self.imu_samples, (t0, math.inf))
+        last = bisect.bisect_right(self.imu_samples, (t1, math.inf))
+        a_held = self.imu_samples[max(first - 1, 0)][1]
+        t_held = t0
+        dv = 0.0
+        for t, a in self.imu_samples[first:last]:
+            dv += a_held * (t - t_held)
+            t_held, a_held = t, a
+        return dv + a_held * (t1 - t_held)
+
+    def drop_imu_samples_before(self, t):
+        """
+        drop the buffered IMU samples stamped at or before t, except the newest of them, which is
+        still the acceleration held from t until the next sample.
+        """
+        n = bisect.bisect_right(self.imu_samples, (t, math.inf))
+        del self.imu_samples[:max(n - 1, 0)]
 
     def world_z_acceleration(self, imu):
         """
