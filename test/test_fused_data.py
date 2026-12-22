@@ -10,8 +10,10 @@ and call the callbacks manually with fake messages.
 
 import math
 
+from geometry_msgs.msg import PointStamped
 import pytest
 import rclpy
+from rclpy.parameter import Parameter
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32
 
@@ -57,6 +59,23 @@ def make_depth(value):
     return msg
 
 
+def make_stamped_imu(az, sec, nanosec=0):
+    """Return a make_imu message with header.stamp set to sec + nanosec."""
+    msg = make_imu(az)
+    msg.header.stamp.sec = sec
+    msg.header.stamp.nanosec = nanosec
+    return msg
+
+
+def make_stamped_depth(value, sec, nanosec=0):
+    """Return a PointStamped depth message (depth in point.z) with header.stamp set to sec + nanosec."""
+    msg = PointStamped()
+    msg.point.z = value
+    msg.header.stamp.sec = sec
+    msg.header.stamp.nanosec = nanosec
+    return msg
+
+
 class _MessageCapture:
     """Drop-in replacement for a publisher that records the last message."""
     def __init__(self):
@@ -94,6 +113,14 @@ def ros():
 def node(ros):
     """Create a fresh FusedDataNode for each test, destroy it after."""
     n = FusedDataNode()
+    yield n
+    n.destroy_node()
+
+
+@pytest.fixture
+def stamped_node(ros):
+    """Create a fresh FusedDataNode with use_header_stamps enabled, destroy it after."""
+    n = FusedDataNode(parameter_overrides=[Parameter("use_header_stamps", value=True)])
     yield n
     n.destroy_node()
 
@@ -496,3 +523,144 @@ def test_gravity_parameter_default(node):
 def test_depth_scale_parameter_default(node):
     """depth_scale should default to 1.0."""
     assert node.depth_scale == 1.0
+
+
+def test_use_header_stamps_parameter_default(node):
+    """use_header_stamps should default to False."""
+    assert node.use_header_stamps is False
+
+
+def test_frame_id_parameter_default(node):
+    """frame_id should default to "odom"."""
+    assert node.frame_id == "odom"
+
+
+def test_default_mode_has_no_stamped_topics(node):
+    """by default the node should subscribe to /depth only, and not create the stamped publisher."""
+    sub_topics = [s.topic_name for s in node.subscriptions]
+    pub_topics = [p.topic_name for p in node.publishers]
+
+    assert "/depth" in sub_topics
+    assert "/depth/stamped" not in sub_topics
+    assert "/vertical_velocity/stamped" not in pub_topics
+    assert node.vel_stamped_pub is None
+
+
+def test_stamped_mode_swaps_depth_topic(stamped_node):
+    """with use_header_stamps, /depth/stamped replaces /depth and the stamped publisher is added."""
+    sub_topics = [s.topic_name for s in stamped_node.subscriptions]
+    pub_topics = [p.topic_name for p in stamped_node.publishers]
+
+    assert "/depth/stamped" in sub_topics
+    assert "/depth" not in sub_topics
+    for topic in ("/vertical_velocity", "/vertical_velocity/depth",
+                  "/vertical_velocity/imu", "/vertical_velocity/stamped"):
+        assert topic in pub_topics
+
+
+def test_stamped_dt_comes_from_header_stamps(stamped_node):
+    """
+    in stamped mode, dt is the difference between depth header stamps, not wall clock time.
+
+    the two depth messages are handled microseconds apart but stamped exactly 0.5 s apart, so
+    the expected velocities use dt = 0.5 with no prev_time manipulation. a wall clock dt would
+    give velocities thousands of times larger.
+    """
+    depth_capture = _MessageCapture()
+    imu_capture = _MessageCapture()
+    stamped_node.vel_depth_pub = depth_capture
+    stamped_node.vel_imu_pub = imu_capture
+
+    stamped_node.imu_callback(make_stamped_imu(GRAVITY + 1.0, 100))  #1 m/s^2 net upward acceleration
+    stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 100))
+    stamped_node.depth_stamped_callback(make_stamped_depth(11.0, 100, 500_000_000))  #descended 1 m
+
+    dt = 0.5
+    v_depth = -(11.0 - 10.0) / dt  #-2.0 m/s, z-up
+    v_imu = 0.0 + 1.0 * dt  #0.5 m/s
+    expected = stamped_node.alpha * v_imu + (1.0 - stamped_node.alpha) * v_depth
+
+    assert stamped_node.v_fused == pytest.approx(expected, rel=1e-12)
+    assert depth_capture.last_msg.data == pytest.approx(v_depth)
+    assert imu_capture.last_msg.data == pytest.approx(v_imu)
+
+
+def test_stamped_duplicate_stamp_is_rejected(stamped_node):
+    """a depth stamp equal to the previous one gives dt = 0, so the filter resets and publishes nothing."""
+    capture = _MessageCapture()
+    stamped_capture = _MessageCapture()
+    stamped_node.vel_pub = capture
+    stamped_node.vel_stamped_pub = stamped_capture
+
+    stamped_node.imu_callback(make_stamped_imu(GRAVITY, 100))
+    stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 100))
+    stamped_node.depth_stamped_callback(make_stamped_depth(11.0, 100, 500_000_000))
+    assert stamped_node.v_fused != 0.0
+    capture.last_msg = None
+    stamped_capture.last_msg = None
+
+    stamped_node.depth_stamped_callback(make_stamped_depth(12.0, 100, 500_000_000))  #same stamp again
+
+    assert stamped_node.v_fused == 0.0
+    assert capture.last_msg is None
+    assert stamped_capture.last_msg is None
+
+
+def test_stamped_out_of_order_stamp_is_rejected(stamped_node):
+    """a depth stamp older than the previous one gives dt < 0, so the filter resets and publishes nothing."""
+    capture = _MessageCapture()
+    stamped_capture = _MessageCapture()
+    stamped_node.vel_pub = capture
+    stamped_node.vel_stamped_pub = stamped_capture
+
+    stamped_node.imu_callback(make_stamped_imu(GRAVITY, 100))
+    stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 100))
+    stamped_node.depth_stamped_callback(make_stamped_depth(11.0, 100, 500_000_000))
+    assert stamped_node.v_fused != 0.0
+    capture.last_msg = None
+    stamped_capture.last_msg = None
+
+    stamped_node.depth_stamped_callback(make_stamped_depth(10.5, 100, 250_000_000))  #older than the last one
+
+    assert stamped_node.v_fused == 0.0
+    assert capture.last_msg is None
+    assert stamped_capture.last_msg is None
+
+
+def test_stamped_stale_imu_resets_filter(stamped_node):
+    """
+    an IMU stamp more than max_dt older than the depth stamp should reset the filter.
+
+    the IMU message was handled just now by the wall clock, so only its stamp makes it stale.
+    """
+    capture = _MessageCapture()
+    stamped_node.vel_pub = capture
+
+    stamped_node.imu_callback(make_stamped_imu(GRAVITY, 100))
+    stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 100, 500_000_000))  #IMU is 0.5 s old
+    stamped_node.v_fused = 3.0
+
+    #dt = 0.7 s is valid, but the IMU stamp is now 1.2 s old (beyond max_dt = 1.0)
+    stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 101, 200_000_000))
+
+    assert stamped_node.v_fused == 0.0
+    assert stamped_node.latest_imu is None
+    assert capture.last_msg is None
+
+
+def test_stamped_output_carries_depth_stamp_and_frame_id(stamped_node):
+    """/vertical_velocity/stamped should carry v_fused in twist.linear.z, the depth stamp and frame_id."""
+    capture = _MessageCapture()
+    stamped_node.vel_stamped_pub = capture
+    stamped_node.frame_id = "map"
+
+    stamped_node.imu_callback(make_stamped_imu(GRAVITY, 100))
+    stamped_node.depth_stamped_callback(make_stamped_depth(10.0, 100))
+    stamped_node.depth_stamped_callback(make_stamped_depth(9.0, 100, 250_000_000))  #ascended 1 m
+
+    msg = capture.last_msg
+    assert msg.header.stamp.sec == 100
+    assert msg.header.stamp.nanosec == 250_000_000
+    assert msg.header.frame_id == "map"
+    assert msg.twist.linear.z == stamped_node.v_fused
+    assert msg.twist.linear.z > 0.0  #ascending is positive (z-up)

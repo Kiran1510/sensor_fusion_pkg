@@ -13,6 +13,13 @@ publishes to:
 
     all three are z-up (REP-103): positive = ascending, negative = descending
 
+with use_header_stamps set, /depth is replaced by:
+    /depth/stamped  (geometry_msgs/PointStamped) - point.z is the depth in meters, increasing downward
+
+and this is published as well as the three topics above:
+    /vertical_velocity/stamped  (geometry_msgs/TwistStamped) - twist.linear.z is the filter estimate,
+                                                                stamped with the depth sample's stamp
+
 how it works:
     depth differentiation alone is noisy. IMU integration alone drifts over time.
     a complementary filter combines both, making use of each's advantages, 
@@ -35,10 +42,15 @@ parameters:
     gravity     (float, default 9.81) - gravitational acceleration in m/s^2. tunable for different latitudes/altitudes.
     depth_scale (float, default 1.0)  - scale factor applied to raw depth readings. use to convert sensor units to metres
                                         (e.g. 0.001 for mm, 0.01 for cm).
+    use_header_stamps (bool, default False) - time samples by their header stamps instead of their arrival time.
+                                              dt comes from consecutive /depth/stamped stamps and the IMU age is
+                                              the depth stamp minus the IMU stamp. useful for rosbag replay.
+    frame_id    (string, default "odom") - header.frame_id of /vertical_velocity/stamped.
 """
 
 import math
 
+from geometry_msgs.msg import PointStamped, TwistStamped
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
@@ -49,20 +61,30 @@ from std_msgs.msg import Float32
 GRAVITY = 9.81
 
 
+def stamp_to_seconds(stamp):
+    """convert a header stamp (builtin_interfaces/Time) to seconds."""
+    return stamp.sec + stamp.nanosec * 1e-9
+
+
 class FusedDataNode(Node):
 
-    def __init__(self):
-        super().__init__("fused_data")
+    def __init__(self, **kwargs):
+        #kwargs are passed on to Node, e.g. parameter_overrides in the tests
+        super().__init__("fused_data", **kwargs)
 
         #some of the tunable parameters
         self.declare_parameter("alpha", 0.98)
         self.declare_parameter("max_dt", 1.0)
         self.declare_parameter("gravity", GRAVITY)
         self.declare_parameter("depth_scale", 1.0)
+        self.declare_parameter("use_header_stamps", False)
+        self.declare_parameter("frame_id", "odom")
         self.alpha = self.get_parameter("alpha").value
         self.max_dt = self.get_parameter("max_dt").value
         self.gravity = self.get_parameter("gravity").value
         self.depth_scale = self.get_parameter("depth_scale").value
+        self.use_header_stamps = self.get_parameter("use_header_stamps").value
+        self.frame_id = self.get_parameter("frame_id").value
 
         if not (0.0 <= self.alpha <= 1.0):
             raise ValueError(f"alpha must be in [0, 1], got {self.alpha}")
@@ -85,31 +107,55 @@ class FusedDataNode(Node):
         #set after we've warned that the IMU has no orientation, so the warning is only logged once
         self.warned_no_orientation = False
 
-        #the subscribers and publishers
+        #the subscribers and publishers. in stamped mode the depth input needs a header, so
+        #/depth/stamped replaces /depth, and a stamped copy of the estimate is published too
         self.create_subscription(Imu, "/imu/data", self.imu_callback, qos_profile_sensor_data)
-        self.create_subscription(Float32, "/depth", self.depth_callback, qos_profile_sensor_data)
+        if self.use_header_stamps:
+            self.create_subscription(
+                PointStamped, "/depth/stamped", self.depth_stamped_callback, qos_profile_sensor_data)
+        else:
+            self.create_subscription(Float32, "/depth", self.depth_callback, qos_profile_sensor_data)
         self.vel_pub = self.create_publisher(Float32, "/vertical_velocity", 10)
         self.vel_depth_pub = self.create_publisher(Float32, "/vertical_velocity/depth", 10)
         self.vel_imu_pub = self.create_publisher(Float32, "/vertical_velocity/imu", 10)
+        self.vel_stamped_pub = None
+        if self.use_header_stamps:
+            self.vel_stamped_pub = self.create_publisher(TwistStamped, "/vertical_velocity/stamped", 10)
 
         self.get_logger().info("fused_data node started.")
 
     def imu_callback(self, msg):
-        #we'll just store the latest IMU message. the sensor fusion happens in depth_callback.
+        #we'll just store the latest IMU message. the sensor fusion happens in fuse().
+        #its time is the header stamp in stamped mode, otherwise its arrival time
         self.latest_imu = msg
-        self.latest_imu_time = self.get_clock().now().nanoseconds * 1e-9
+        if self.use_header_stamps:
+            self.latest_imu_time = stamp_to_seconds(msg.header.stamp)
+        else:
+            self.latest_imu_time = self.get_clock().now().nanoseconds * 1e-9
 
     def depth_callback(self, msg):
+        #std_msgs/Float32 has no header, so the sample is timed by its arrival on the node's clock
+        self.fuse(msg.data, self.get_clock().now().nanoseconds * 1e-9)
+
+    def depth_stamped_callback(self, msg):
+        #the sample is timed by its header stamp. point.z is the depth, increasing downward like /depth
+        self.fuse(msg.point.z, stamp_to_seconds(msg.header.stamp), msg.header.stamp)
+
+    def fuse(self, current_depth, current_time, stamp=None):
+        """
+        run one filter step for a depth sample taken at current_time (seconds).
+
+        current_time and latest_imu_time are both arrival times by default, or both header stamps
+        in stamped mode, so dt and the IMU age below mean the same thing in either mode. stamp is
+        the depth header stamp, only given in stamped mode, and goes on the TwistStamped output.
+        """
         #we'll need an IMU reading before we can fuse anything
         if self.latest_imu is None:
             return
 
-        current_depth = msg.data
         if not math.isfinite(current_depth):
             return
         current_depth *= self.depth_scale
-
-        current_time = self.get_clock().now().nanoseconds * 1e-9
 
         #if the IMU has gone silent, reset rather than fusing with stale acceleration
         imu_age = current_time - self.latest_imu_time
@@ -130,7 +176,8 @@ class FusedDataNode(Node):
 
         dt = current_time - self.prev_time
 
-        #we'll skip readings if time gap is invalid or too large (eg. after a sensor dropout)
+        #we'll skip readings if time gap is invalid or too large (eg. after a sensor dropout).
+        #in stamped mode, dt <= 0 also catches duplicate and out-of-order stamps
         if dt <= 0.0 or dt > self.max_dt:
             self.get_logger().warning(f"Skipping: dt={dt:.3f}s out of range. Resetting.")
             self.prev_depth = current_depth
@@ -168,6 +215,14 @@ class FusedDataNode(Node):
         imu_out = Float32()
         imu_out.data = v_imu
         self.vel_imu_pub.publish(imu_out)
+
+        if stamp is not None:
+            #stamped with the depth sample's time, so the estimate lines up with its input on replay
+            twist_out = TwistStamped()
+            twist_out.header.stamp = stamp
+            twist_out.header.frame_id = self.frame_id
+            twist_out.twist.linear.z = self.v_fused
+            self.vel_stamped_pub.publish(twist_out)
 
         self.get_logger().debug(
             f"v_depth={v_depth:.3f}  v_imu={v_imu:.3f}  v_fused={self.v_fused:.3f} m/s")
