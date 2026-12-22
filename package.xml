@@ -10,20 +10,21 @@
   </description>
 
   <maintainer email="kiransairam1@gmail.com">Kiran Sairam</maintainer>
-  <license>MIT</license>
+  <license>GPL-3.0-only</license>
 
   <!-- build tool -->
   <buildtool_depend>ament_python</buildtool_depend>
 
   <!-- runtime dependencies -->
+  <depend>geometry_msgs</depend>
   <depend>rclpy</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
+  <!-- imported by launch/fused_data.launch.py -->
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
 
   <!-- test dependencies -->
-  <test_depend>ament_copyright</test_depend>
-  <test_depend>ament_flake8</test_depend>
-  <test_depend>ament_pep8</test_depend>
   <test_depend>pytest</test_depend>
 
   <export>

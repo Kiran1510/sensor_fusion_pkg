@@ -27,8 +27,10 @@ setup(
         "Fuses IMU and depth sensor data via a complementary filter "
         "to estimate vertical velocity."
     ),
-    license="MIT",
-    tests_require=["pytest"],
+    license="GPL-3.0-only",
+    extras_require={
+        "test": ["pytest"],
+    },
     entry_points={
         "console_scripts": [
             #the format is usually "executable_name = package_name.module_name:function_name"

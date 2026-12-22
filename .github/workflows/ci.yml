@@ -1,10 +1,11 @@
 name: CI
 
+#pushes to main, plus every pull request. a push to a PR branch already triggers pull_request,
+#so also building every branch push would run CI twice per commit
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
-    branches: ["**"]
 
 jobs:
   test:
@@ -13,7 +14,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       #building the image runs tests automatically (pytest is in the builder stage).
       #if any test fails, the build fails and this step fails.

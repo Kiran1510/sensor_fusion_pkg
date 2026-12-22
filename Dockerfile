@@ -1,9 +1,6 @@
 #stage 1, build and test
+#the ros:jazzy (ros-base) image already ships colcon, so nothing needs installing
 FROM ros:jazzy AS builder
-
-RUN apt-get update && apt-get install -y \
-    python3-colcon-common-extensions \
-    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /ros2_ws
 COPY . src/sensor_fusion_pkg/
