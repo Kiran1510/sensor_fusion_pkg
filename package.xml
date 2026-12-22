@@ -10,7 +10,7 @@
   </description>
 
   <maintainer email="kiransairam1@gmail.com">Kiran Sairam</maintainer>
-  <license>MIT</license>
+  <license>GPL-3.0-only</license>
 
   <!-- build tool -->
   <buildtool_depend>ament_python</buildtool_depend>
