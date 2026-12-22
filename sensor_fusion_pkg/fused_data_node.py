@@ -40,7 +40,7 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32
 
-#defining acceleration due to gravity. we'll subtract this from the IMU's Z axis later.
+#defining acceleration due to gravity. we'll subtract this from the world frame z axis later.
 GRAVITY = 9.81
 
 
@@ -76,6 +76,9 @@ class FusedDataNode(Node):
         #the latest IMU reading will be stored here until a depth message arrives
         self.latest_imu = None
         self.latest_imu_time = None
+
+        #set after we've warned that the IMU has no orientation, so the warning is only logged once
+        self.warned_no_orientation = False
 
         #the subscribers and publishers
         self.create_subscription(Imu, "/imu/data", self.imu_callback, qos_profile_sensor_data)
@@ -134,10 +137,13 @@ class FusedDataNode(Node):
         v_depth = (current_depth - self.prev_depth) / dt
 
         #the IMU derived velocity (smooth but drifts if not corrected)
-        #we'll subtract gravity because the IMU reads 9.81 m/s^2 at rest
-        if not math.isfinite(self.latest_imu.linear_acceleration.z):
+        #the accelerometer measures in the sensor frame, so we rotate the reading into the
+        #world frame and take its vertical (z-up) component. we'll then subtract gravity because
+        #a stationary IMU reads 9.81 m/s^2 upward in the world frame, whatever its tilt
+        a_z_world = self.world_z_acceleration(self.latest_imu)
+        if not math.isfinite(a_z_world):
             return
-        a_z = self.latest_imu.linear_acceleration.z - self.gravity
+        a_z = a_z_world - self.gravity
         v_imu = self.v_fused + a_z * dt
 
         #the complementary filter
@@ -161,6 +167,38 @@ class FusedDataNode(Node):
 
         self.prev_depth = current_depth
         self.prev_time = current_time
+
+    def world_z_acceleration(self, imu):
+        """
+        return the world frame vertical (z-up) component of the IMU's linear acceleration.
+
+        imu.orientation is the quaternion (x, y, z, w) of the sensor frame relative to the world
+        frame, so its rotation matrix R(q) takes a sensor frame vector into the world frame. we
+        only need the world z component, which is the third row of R(q) dotted with the reading:
+
+            a_z_world = 2(xz - wy) * a_x + 2(yz + wx) * a_y + (1 - 2(x^2 + y^2)) * a_z
+
+        if the driver doesn't provide orientation (orientation_covariance[0] == -1, the
+        sensor_msgs/Imu convention) or sends a zero quaternion, we fall back to the raw sensor z
+        reading, which is only correct while the IMU is level.
+        """
+        a = imu.linear_acceleration
+        q = imu.orientation
+        norm = math.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+
+        if imu.orientation_covariance[0] == -1.0 or norm == 0.0:
+            if not self.warned_no_orientation:
+                self.get_logger().warning(
+                    "IMU orientation unavailable. Using raw z acceleration, "
+                    "which assumes the IMU is level.")
+                self.warned_no_orientation = True
+            return a.z
+
+        #normalise first so R(q) is a pure rotation
+        x, y, z, w = q.x / norm, q.y / norm, q.z / norm, q.w / norm
+        return (2.0 * (x * z - w * y) * a.x
+                + 2.0 * (y * z + w * x) * a.y
+                + (1.0 - 2.0 * (x * x + y * y)) * a.z)
 
 
 def main(args=None):

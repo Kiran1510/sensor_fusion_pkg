@@ -8,6 +8,8 @@ We initialise rclpy once for the whole module, create the node,
 and call the callbacks manually with fake messages.
 """
 
+import math
+
 import pytest
 import rclpy
 from sensor_msgs.msg import Imu
@@ -27,6 +29,27 @@ def make_imu(az):
     return msg
 
 
+def make_tilted_imu(axis, angle_deg, f_up=GRAVITY):
+    """
+    Return an imu message rolled (axis "x") or pitched (axis "y") by angle_deg.
+
+    orientation is the quaternion for that single axis rotation. the accelerometer reads
+    the world frame specific force (0, 0, f_up) expressed in the tilted sensor frame,
+    i.e. R^T (0, 0, f_up) with R the textbook R_x or R_y. a stationary IMU has f_up = GRAVITY.
+    """
+    angle = math.radians(angle_deg)
+    msg = Imu()
+    msg.orientation.w = math.cos(angle / 2.0)
+    if axis == "x":
+        msg.orientation.x = math.sin(angle / 2.0)
+        msg.linear_acceleration.y = f_up * math.sin(angle)
+    else:
+        msg.orientation.y = math.sin(angle / 2.0)
+        msg.linear_acceleration.x = -f_up * math.sin(angle)
+    msg.linear_acceleration.z = f_up * math.cos(angle)
+    return msg
+
+
 def make_depth(value):
     """Return a Float32 depth message."""
     msg = Float32()
@@ -41,6 +64,18 @@ class _MessageCapture:
 
     def publish(self, msg):
         self.last_msg = msg
+
+
+class _LogCapture:
+    """Drop-in replacement for the node's logger that records warning messages."""
+    def __init__(self):
+        self.warnings = []
+
+    def warning(self, msg):
+        self.warnings.append(msg)
+
+    def debug(self, msg):
+        pass
 
 
 
@@ -309,6 +344,116 @@ def test_gravity_compensation_uses_parameter(node):
     node.depth_callback(make_depth(10.0))  #no depth change, v_depth = 0
 
     assert abs(node.v_fused) < 1e-6  #both terms zero, so v_fused must be zero
+
+
+def test_tilted_stationary_imu_gives_zero_velocity(node):
+    """
+    a stationary IMU rolled 30 deg reads g*cos(30) on its own z axis.
+
+    subtracting gravity from that raw z would give a spurious -1.31 m/s^2. rotating the
+    reading into the world frame first gives exactly gravity, so with constant depth both
+    the fused and the IMU velocity should stay at zero.
+    """
+    capture = _MessageCapture()
+    node.vel_imu_pub = capture
+
+    node.imu_callback(make_tilted_imu("x", 30.0))
+    node.depth_callback(make_depth(10.0))
+    node.prev_time -= 0.1
+    node.depth_callback(make_depth(10.0))  #no depth change, v_depth = 0
+
+    assert abs(capture.last_msg.data) < 1e-6
+    assert abs(node.v_fused) < 1e-6
+
+
+def test_non_unit_quaternion_is_normalised(node):
+    """a quaternion scaled by 2 is the same orientation, so it should still give zero velocity."""
+    msg = make_tilted_imu("x", 30.0)
+    msg.orientation.x *= 2.0
+    msg.orientation.w *= 2.0
+    node.imu_callback(msg)
+    node.depth_callback(make_depth(10.0))
+    node.prev_time -= 0.1
+    node.depth_callback(make_depth(10.0))
+
+    assert abs(node.v_fused) < 1e-6
+
+
+def test_constant_vertical_acceleration_integrates_exactly(node):
+    """
+    a constant 0.5 m/s^2 upward acceleration should integrate to 0.5 * elapsed time.
+
+    the acceleration is measured by an IMU pitched 30 deg. alpha = 1.0 makes v_fused equal
+    v_imu, so the depth term drops out and the expected value is exact. we sum the actual dt
+    the node used on each step.
+    """
+    node.alpha = 1.0
+    capture = _MessageCapture()
+    node.vel_imu_pub = capture
+
+    node.imu_callback(make_tilted_imu("y", 30.0, f_up=GRAVITY + 0.5))
+    node.depth_callback(make_depth(10.0))
+
+    elapsed = 0.0
+    for _ in range(3):
+        node.prev_time -= 0.1
+        prev_time_before = node.prev_time
+        node.depth_callback(make_depth(10.0))
+        elapsed += node.prev_time - prev_time_before
+
+    assert node.v_fused == pytest.approx(0.5 * elapsed)
+    assert capture.last_msg.data == pytest.approx(0.5 * elapsed)
+
+
+def test_missing_orientation_falls_back_to_raw_z_and_warns_once(node, monkeypatch):
+    """
+    a missing orientation should fall back to raw z minus gravity and warn only once.
+
+    orientation_covariance[0] == -1 means the driver has no orientation (sensor_msgs/Imu
+    convention), so the node should ignore the quaternion even if one is set.
+    """
+    log = _LogCapture()
+    monkeypatch.setattr(node, "get_logger", lambda: log)
+    capture = _MessageCapture()
+    node.vel_imu_pub = capture
+
+    msg = make_imu(GRAVITY + 1.0)  #1 m/s^2 net upward acceleration on raw z
+    msg.orientation.x = math.sin(math.radians(15.0))  #a 30 deg roll that must be ignored
+    msg.orientation.w = math.cos(math.radians(15.0))
+    msg.orientation_covariance[0] = -1.0
+    node.imu_callback(msg)
+    node.depth_callback(make_depth(10.0))
+
+    for _ in range(2):
+        node.prev_time -= 0.1
+        prev_time_before = node.prev_time
+        v_prev = node.v_fused
+        node.depth_callback(make_depth(10.0))
+        actual_dt = node.prev_time - prev_time_before
+        assert capture.last_msg.data == pytest.approx(v_prev + 1.0 * actual_dt)
+
+    orientation_warnings = [w for w in log.warnings if "orientation" in w]
+    assert len(orientation_warnings) == 1
+    assert node.warned_no_orientation
+
+
+def test_zero_quaternion_falls_back_to_raw_z(node):
+    """an all-zero quaternion carries no orientation, so it is treated like a missing one."""
+    capture = _MessageCapture()
+    node.vel_imu_pub = capture
+
+    msg = make_imu(GRAVITY + 1.0)
+    msg.orientation.w = 0.0  #x = y = z = 0 by default
+    node.imu_callback(msg)
+    node.depth_callback(make_depth(10.0))
+    node.prev_time -= 0.1
+
+    prev_time_before = node.prev_time
+    node.depth_callback(make_depth(10.0))
+    actual_dt = node.prev_time - prev_time_before
+
+    assert capture.last_msg.data == pytest.approx(1.0 * actual_dt)
+    assert node.warned_no_orientation
 
 
 def test_alpha_parameter_default(node):
