@@ -28,7 +28,9 @@ setup(
         "to estimate vertical velocity."
     ),
     license="GPL-3.0-only",
-    tests_require=["pytest"],
+    extras_require={
+        "test": ["pytest"],
+    },
     entry_points={
         "console_scripts": [
             #the format is usually "executable_name = package_name.module_name:function_name"
