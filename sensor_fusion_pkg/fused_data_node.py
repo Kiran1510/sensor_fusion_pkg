@@ -57,6 +57,7 @@ parameters:
 
 import bisect
 import math
+import signal
 
 from geometry_msgs.msg import PointStamped, TwistStamped
 import rclpy
@@ -340,6 +341,9 @@ def main(args=None):
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        #under ros2 launch a terminal ctrl-c reaches the node twice, straight from the terminal and
+        #again when launch forwards it. ignore any further SIGINT so it can't interrupt the cleanup
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
         node.destroy_node()
         #on ctrl-c rclpy's signal handler has usually shut the context down already, and calling
         #rclpy.shutdown() again raises an RCLError, so only shut down if it hasn't happened yet

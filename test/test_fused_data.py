@@ -810,11 +810,12 @@ def test_stamped_imu_buffer_is_bounded_without_depth(stamped_node):
     assert len(stamped_node.imu_samples) <= 2 * 100 * stamped_node.max_dt + 2
 
 
-def test_main_exits_cleanly_on_sigint():
+def _interrupt_main(second_sigint_after=None):
     """
-    ctrl-c (SIGINT) should stop the node with exit code 0 and no traceback.
+    run main() in a separate process, send it SIGINT once it is spinning, and return its exit
+    code and output. with second_sigint_after, a second SIGINT follows that many seconds later.
 
-    main() runs in a separate process, because the signal handling and shutdown it does can't be
+    a separate process is needed because the signal handling and shutdown in main() can't be
     exercised by calling callbacks in this one.
     """
     proc = subprocess.Popen(
@@ -823,17 +824,40 @@ def test_main_exits_cleanly_on_sigint():
     try:
         #wait for the startup log line, then give main() a moment to get into rclpy.spin(). the line
         #is logged in the constructor, and a signal that lands while rclpy is still building its
-        #executor is an rclpy startup race, not the shutdown this test is about
+        #executor is an rclpy startup race, not the shutdown these tests are about
         ready, _, _ = select.select([proc.stdout], [], [], 10.0)
         assert ready, "node did not start within 10 s"
         assert "fused_data node started" in proc.stdout.readline()
         time.sleep(1.0)
 
         proc.send_signal(signal.SIGINT)
+        if second_sigint_after is not None:
+            time.sleep(second_sigint_after)
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
         output, _ = proc.communicate(timeout=10.0)
     finally:
         if proc.poll() is None:
             proc.kill()
+    return proc.returncode, output
 
-    assert proc.returncode == 0, output
+
+def test_main_exits_cleanly_on_sigint():
+    """ctrl-c (SIGINT) should stop the node with exit code 0 and no traceback."""
+    returncode, output = _interrupt_main()
+
+    assert returncode == 0, output
+    assert "Traceback" not in output
+
+
+def test_main_survives_a_second_sigint_during_shutdown():
+    """
+    a second SIGINT while the node is shutting down shouldn't interrupt the cleanup.
+
+    under ros2 launch, a terminal ctrl-c reaches the node twice: straight from the terminal, and
+    again a moment later when launch forwards it.
+    """
+    returncode, output = _interrupt_main(second_sigint_after=0.01)
+
+    assert returncode == 0, output
     assert "Traceback" not in output
