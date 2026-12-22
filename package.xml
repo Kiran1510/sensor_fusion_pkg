@@ -20,6 +20,9 @@
   <depend>rclpy</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
+  <!-- imported by launch/fused_data.launch.py -->
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
 
   <!-- test dependencies -->
   <test_depend>ament_copyright</test_depend>
