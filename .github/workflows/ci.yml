@@ -14,7 +14,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       #building the image runs tests automatically (pytest is in the builder stage).
       #if any test fails, the build fails and this step fails.
