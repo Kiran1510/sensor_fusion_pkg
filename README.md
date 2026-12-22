@@ -57,7 +57,6 @@ sensor_fusion_pkg/
 ├── package.xml
 ├── setup.py
 ├── setup.cfg
-├── CMakeLists.txt
 ├── Dockerfile
 ├── entrypoint.sh
 ├── .dockerignore
