@@ -2,6 +2,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterValue
 
 
 def generate_launch_description():
@@ -29,7 +30,8 @@ def generate_launch_description():
                 "gravity": LaunchConfiguration("gravity"),
                 "depth_scale": LaunchConfiguration("depth_scale"),
                 "use_header_stamps": LaunchConfiguration("use_header_stamps"),
-                "frame_id": LaunchConfiguration("frame_id"),
+                #launch parses argument values as YAML, so force a string or a numeric frame_id becomes an int
+                "frame_id": ParameterValue(LaunchConfiguration("frame_id"), value_type=str),
             }],
         ),
     ])
