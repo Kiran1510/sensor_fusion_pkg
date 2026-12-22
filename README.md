@@ -52,7 +52,6 @@ sensor_fusion_pkg/
 │       └── ci.yml               # github actions CI
 ├── resource/
 │   └── sensor_fusion_pkg        # ament resource index marker
-├── media/                       # docker build screenshots
 ├── package.xml
 ├── setup.py
 ├── setup.cfg
@@ -233,13 +232,6 @@ src/sensor_fusion_pkg/test/test_fused_data.py::test_stamped_output_carries_depth
 
 ============================== 37 passed in 0.51s ==============================
 ```
-
-![Docker Build 1](media/image_1.png)
-
-![Docker Build 2](media/image_2.png)
-
-![Docker Build 3](media/image_3.png)
- 
 
 ### Run the node
 
