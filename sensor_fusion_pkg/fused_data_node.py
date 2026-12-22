@@ -134,7 +134,9 @@ class FusedDataNode(Node):
             return
 
         #the depth derived velocity (noisy but drift free)
-        v_depth = (current_depth - self.prev_depth) / dt
+        #depth increases downward, so we negate its rate to get a z-up velocity (REP-103), the same
+        #convention as the IMU term below. positive = ascending
+        v_depth = -(current_depth - self.prev_depth) / dt
 
         #the IMU derived velocity (smooth but drifts if not corrected)
         #the accelerometer measures in the sensor frame, so we rotate the reading into the

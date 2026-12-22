@@ -156,8 +156,8 @@ def test_stationary_velocity_is_near_zero(node):
     assert abs(node.v_fused) < 1e-6
 
 
-def test_descending_gives_positive_velocity(node):
-    """increasing depth should produce a positive velocity estimate."""
+def test_descending_gives_negative_velocity(node):
+    """increasing depth should produce a negative (z-up, REP-103) velocity estimate."""
     node.imu_callback(make_imu(GRAVITY))
     node.depth_callback(make_depth(10.0))
 
@@ -165,11 +165,11 @@ def test_descending_gives_positive_velocity(node):
 
     node.depth_callback(make_depth(11.0))  #descended 1 meter
 
-    assert node.v_fused > 0.0
+    assert node.v_fused < 0.0
 
 
-def test_ascending_gives_negative_velocity(node):
-    """decreasing depth should produce a negative velocity estimate."""
+def test_ascending_gives_positive_velocity(node):
+    """decreasing depth should produce a positive (z-up, REP-103) velocity estimate."""
     node.imu_callback(make_imu(GRAVITY))
     node.depth_callback(make_depth(10.0))
 
@@ -177,6 +177,28 @@ def test_ascending_gives_negative_velocity(node):
 
     node.depth_callback(make_depth(9.0))  #ascended 1 meter
 
+    assert node.v_fused > 0.0
+
+
+def test_depth_and_imu_velocities_agree_in_sign(node):
+    """
+    descending and accelerating downward should give the same sign on all three outputs.
+
+    depth increasing and a downward net acceleration both mean moving down. both sources
+    are z-up (REP-103), so all three outputs should be negative.
+    """
+    depth_capture = _MessageCapture()
+    imu_capture = _MessageCapture()
+    node.vel_depth_pub = depth_capture
+    node.vel_imu_pub = imu_capture
+
+    node.imu_callback(make_imu(GRAVITY - 1.0))  #1 m/s^2 net downward acceleration
+    node.depth_callback(make_depth(10.0))
+    node.prev_time -= 0.1
+    node.depth_callback(make_depth(10.1))  #descended 0.1 meter
+
+    assert depth_capture.last_msg.data < 0.0
+    assert imu_capture.last_msg.data < 0.0
     assert node.v_fused < 0.0
 
 
@@ -222,7 +244,7 @@ def test_filter_blend_matches_equation(node):
     #after the callback, node.prev_time == current_time used internally
     actual_dt = node.prev_time - prev_time_before
 
-    v_depth = (depth_2 - depth_1) / actual_dt
+    v_depth = (depth_1 - depth_2) / actual_dt  #depth increases downward, velocity is z-up
     v_imu = 0.0  #a_z_compensated = 0, v_prev = 0
     expected = node.alpha * v_imu + (1.0 - node.alpha) * v_depth
 
@@ -259,7 +281,7 @@ def test_raw_depth_publisher_value(node):
     node.depth_callback(make_depth(12.0))
     actual_dt = node.prev_time - prev_time_before
 
-    expected_v_depth = (12.0 - 10.0) / actual_dt
+    expected_v_depth = (10.0 - 12.0) / actual_dt  #descending, so negative (z-up)
     assert capture.last_msg.data == pytest.approx(expected_v_depth)
 
 
@@ -330,7 +352,7 @@ def test_depth_scale_applied(node):
     node.depth_callback(make_depth(22.0))  #effective depth = 11.0 m
     actual_dt = node.prev_time - prev_time_before
 
-    v_depth_expected = (11.0 - 10.0) / actual_dt
+    v_depth_expected = (10.0 - 11.0) / actual_dt  #descending, so negative (z-up)
     v_fused_expected = node.alpha * 0.0 + (1.0 - node.alpha) * v_depth_expected
     assert node.v_fused == pytest.approx(v_fused_expected)
 
