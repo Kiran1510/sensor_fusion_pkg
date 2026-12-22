@@ -91,7 +91,7 @@ By default `dt` is the arrival-time difference between consecutive depth message
 - `dt <= 0` or `dt > max_dt`: re-initializes `prev_depth`/`prev_time` to current values, sets `v_fused = 0.0`, does not publish. In stamped mode `dt < 0` means an out-of-order stamp.
 - IMU age `> max_dt`: full state reset — clears `latest_imu`, `latest_imu_time`, `imu_samples`, `prev_depth`, `prev_time`, sets `v_fused = 0.0`. Node waits for a fresh IMU message before fusing again.
 
-**Subscriptions** use `qos_profile_sensor_data` (best effort, volatile) to match the QoS profile that hardware IMU and depth drivers typically publish with. A mismatch would silently drop all incoming messages.
+**Subscriptions** use `qos_profile_sensor_data` (best effort, volatile) to match the QoS profile that hardware IMU and depth drivers typically publish with. A mismatch drops all incoming messages; the only sign is an "incompatible QoS" warning at discovery.
 
 **Parameter validation:** `alpha` must be in `[0.0, 1.0]`; `max_dt`, `gravity`, and `depth_scale` must all be positive. `ValueError` is raised at startup if any is out of range.
 
