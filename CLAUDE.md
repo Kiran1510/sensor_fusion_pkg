@@ -47,7 +47,7 @@ ros2 launch sensor_fusion_pkg fused_data.launch.py use_header_stamps:=true
 
 ### Tests
 
-Tests do **not** require a running ROS2 system. Callbacks are called directly with synthetic messages.
+Tests do **not** require a running ROS2 system. Callbacks are called directly with synthetic messages, except the two SIGINT tests, which start `main()` in a subprocess and interrupt it.
 
 ```bash
 # From the workspace root after sourcing
@@ -93,6 +93,8 @@ By default `dt` is the arrival-time difference between consecutive depth message
 
 **Subscriptions** use `qos_profile_sensor_data` (best effort, volatile) to match the QoS profile that hardware IMU and depth drivers typically publish with. A mismatch drops all incoming messages; the only sign is an "incompatible QoS" warning at discovery.
 
+**Shutdown (`main()`):** `rclpy.spin()` is wrapped to catch `KeyboardInterrupt` and `ExternalShutdownException`. Cleanup first ignores further SIGINTs, because under `ros2 launch` a terminal Ctrl-C reaches the node twice (directly and again when launch forwards it). It then calls `rclpy.try_shutdown()`, because on Ctrl-C rclpy's signal handler has usually shut the context down already and a plain `rclpy.shutdown()` raises `RCLError`. `rclpy.init()` doesn't return a context manager on Jazzy.
+
 **Parameter validation:** `alpha` must be in `[0.0, 1.0]`; `max_dt`, `gravity`, and `depth_scale` must all be positive. `ValueError` is raised at startup if any is out of range.
 
 ## Test pattern
@@ -112,6 +114,8 @@ node.depth_callback(make_depth(value))
 actual_dt = node.prev_time - prev_time_before  # node sets prev_time = current_time after fusion
 expected = node.alpha * v_imu + (1 - node.alpha) * ((depth_1 - depth_2) / actual_dt)  # z-up: depth increase is negative
 ```
+
+`test_main_exits_cleanly_on_sigint` and `test_main_survives_a_second_sigint_during_shutdown` use the `_interrupt_main()` helper. It runs `main()` in a subprocess, waits for the startup log line plus 1 s so the node is spinning, sends SIGINT (optionally a second one), and returns the exit code and output.
 
 Stamped-mode tests don't touch `prev_time`. They build messages with `make_stamped_imu(az, sec, nanosec)` and `make_stamped_depth(value, sec, nanosec)` and call `depth_stamped_callback`, so `dt` is fixed by the stamps (use steps like 0.5 s or 0.25 s that are exact in binary) and the expected values can use it directly. The IMU integration tests set `alpha = 1.0` so `v_fused` equals the integrated IMU velocity, feed IMU and depth messages in stamp order (or with the IMU deliberately ahead), and compare against the sum of acceleration × time to the next sample with `rel=1e-9`, since 100 Hz stamps like 100.01 s aren't exact in binary.
 
