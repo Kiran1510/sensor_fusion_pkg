@@ -259,7 +259,7 @@ docker run --rm sensor_fusion_pkg \
 
 ## CI
 
-This repo uses github actions. On every push and pull request, github automatically builds the docker image and runs the unit tests. Results are shown under the **Actions** tab in the repository.
+This repo uses github actions. On every push to `main` and on every pull request, github automatically builds the docker image and runs the unit tests. Results are shown under the **Actions** tab in the repository.
 
 The workflow is defined in `.github/workflows/ci.yml`.
 

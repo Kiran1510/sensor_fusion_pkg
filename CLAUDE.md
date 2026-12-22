@@ -117,4 +117,4 @@ Stamped-mode tests don't touch `prev_time`. They build messages with `make_stamp
 
 ## CI
 
-GitHub Actions (`.github/workflows/ci.yml`) runs on every push/PR to any branch. It simply runs `docker build`, which executes pytest in the builder stage — if any test fails, the entire build (and CI check) fails.
+GitHub Actions (`.github/workflows/ci.yml`) runs on pushes to `main` and on every pull request. It simply runs `docker build`, which executes pytest in the builder stage — if any test fails, the entire build (and CI check) fails.

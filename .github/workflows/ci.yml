@@ -1,10 +1,11 @@
 name: CI
 
+#pushes to main, plus every pull request. a push to a PR branch already triggers pull_request,
+#so also building every branch push would run CI twice per commit
 on:
   push:
-    branches: ["**"]
+    branches: ["main"]
   pull_request:
-    branches: ["**"]
 
 jobs:
   test:
