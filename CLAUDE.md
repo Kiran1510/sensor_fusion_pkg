@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 A ROS2 Jazzy Python package that estimates vertical velocity by fusing IMU (`/imu/data`) and depth sensor (`/depth`) data with a complementary filter, publishing to `/vertical_velocity`. All published velocities are z-up (REP-103): positive = ascending, negative = descending. Depth is assumed to increase downward.
 
-With `use_header_stamps:=true`, the node subscribes to `/depth/stamped` (`geometry_msgs/PointStamped`, depth in `point.z`) instead of `/depth`, times samples by header stamps instead of arrival time, and also publishes `geometry_msgs/TwistStamped` on `/vertical_velocity/stamped`.
+With `use_header_stamps:=true`, the node subscribes to `/depth/stamped` (`geometry_msgs/PointStamped`, depth in `point.z`) instead of `/depth`, times samples by header stamps instead of arrival time, integrates every IMU sample between depth stamps instead of holding the latest one, and also publishes `geometry_msgs/TwistStamped` on `/vertical_velocity/stamped`.
 
 ```
 a_z_world = third row of R(q) . linear_acceleration   # sensor frame -> world frame
@@ -70,24 +70,26 @@ docker run --rm sensor_fusion_pkg ros2 launch sensor_fusion_pkg fused_data.launc
 All logic lives in a single node class `FusedDataNode` ([sensor_fusion_pkg/fused_data_node.py](sensor_fusion_pkg/fused_data_node.py)).
 
 **Callback design (important):** Fusion is depth-triggered, not time-triggered.
-- `imu_callback` stores the latest `Imu` message in `self.latest_imu` and its time in `self.latest_imu_time`: the arrival time on the node's clock by default, or `header.stamp` when `use_header_stamps` is set.
+- `imu_callback` stores the latest `Imu` message in `self.latest_imu`. By default it also stores the arrival time on the node's clock in `self.latest_imu_time`, and that's all. In stamped mode it computes `world_z_acceleration(msg) - gravity` for the sample (per-sample orientation fallback), drops it if non-finite, inserts `(stamp_seconds, a_z)` into the sorted `self.imu_samples` with `bisect.insort`, sets `self.latest_imu_time` to the newest buffered stamp, and drops samples more than `2 * max_dt` older than that (keeping the newest of them).
 - `depth_callback` (`/depth`, `std_msgs/Float32`, default mode) passes the depth and its arrival time (`get_clock().now()`) to `fuse()`.
 - `depth_stamped_callback` (`/depth/stamped`, `geometry_msgs/PointStamped`, only subscribed when `use_header_stamps` is set) passes `point.z`, the header stamp in seconds, and the stamp itself to `fuse()`.
-- `fuse(current_depth, current_time, stamp=None)` does all the work: checks for stale IMU data, reads `self.latest_imu`, computes `dt`, runs the complementary filter, and publishes to the three `Float32` topics (`/vertical_velocity`, `/vertical_velocity/depth`, `/vertical_velocity/imu`). When `stamp` is given it also publishes a `TwistStamped` on `/vertical_velocity/stamped` with that stamp, `frame_id`, and `twist.linear.z = v_fused`.
+- `fuse(current_depth, current_time, stamp=None)` does all the work: checks for stale IMU data, computes `dt`, runs the complementary filter, and publishes to the three `Float32` topics (`/vertical_velocity`, `/vertical_velocity/depth`, `/vertical_velocity/imu`). By default the IMU term is `(world_z_acceleration(self.latest_imu) - gravity) * dt`. When `stamp` is given (stamped mode) it is `integrate_imu(prev_time, current_time)`, the fuse step also publishes a `TwistStamped` on `/vertical_velocity/stamped` with that stamp, `frame_id` and `twist.linear.z = v_fused`, and it ends with `drop_imu_samples_before(current_time)`.
+- `integrate_imu(t0, t1)` is a per-sample zero-order hold. Each buffered acceleration is held until the next sample's stamp, the newest sample at or before `t0` covers the start, and the last one is held up to `t1`. Samples after `t1` are left for the next interval, and if nothing is at or before `t0`, the first sample is held back to `t0`.
 
-By default `dt` is the arrival-time difference between consecutive depth messages, because `Float32` has no header. With `use_header_stamps` it is the difference between depth header stamps, and the IMU age is the depth stamp minus the IMU stamp, so both drivers must stamp from the same clock. Either way `dt` adapts to whatever rate the depth sensor publishes at. A `TimeSynchronizer` was intentionally avoided to keep things simple. Both modes fuse at the depth rate with only the latest IMU sample.
+By default `dt` is the arrival-time difference between consecutive depth messages, because `Float32` has no header. With `use_header_stamps` it is the difference between depth header stamps, and the IMU age is the depth stamp minus the IMU stamp, so both drivers must stamp from the same clock. Either way `dt` adapts to whatever rate the depth sensor publishes at. A `TimeSynchronizer` was intentionally avoided to keep things simple. Both modes fuse at the depth rate. The default mode uses only the latest IMU sample, while stamped mode integrates every IMU sample in the interval.
 
 **Filter state:**
 - `self.v_fused` — current velocity estimate
 - `self.prev_depth`, `self.prev_time` — previous depth and its time in seconds, the arrival time or the header stamp (both `None` until the first valid depth message after an IMU message arrives)
 - `self.latest_imu` — most recent IMU message (`None` until first IMU arrives)
-- `self.latest_imu_time` — time of the last IMU message in seconds, the arrival time or the header stamp (`None` until first IMU arrives)
+- `self.latest_imu_time` — time of the last IMU message in seconds: the arrival time, or in stamped mode the newest buffered stamp (`None` until first IMU arrives)
+- `self.imu_samples` — stamped mode only: sorted `(stamp_seconds, a_z_world - gravity)` tuples, always empty in default mode
 - `self.vel_stamped_pub` — the `TwistStamped` publisher, `None` unless `use_header_stamps` is set
 
 **Reset conditions:**
 - Stamped mode only, `dt == 0` (a duplicate depth stamp): the sample is skipped with a warning. No reset, no publish, state untouched.
 - `dt <= 0` or `dt > max_dt`: re-initializes `prev_depth`/`prev_time` to current values, sets `v_fused = 0.0`, does not publish. In stamped mode `dt < 0` means an out-of-order stamp.
-- IMU age `> max_dt`: full state reset — clears `latest_imu`, `latest_imu_time`, `prev_depth`, `prev_time`, sets `v_fused = 0.0`. Node waits for a fresh IMU message before fusing again.
+- IMU age `> max_dt`: full state reset — clears `latest_imu`, `latest_imu_time`, `imu_samples`, `prev_depth`, `prev_time`, sets `v_fused = 0.0`. Node waits for a fresh IMU message before fusing again.
 
 **Subscriptions** use `qos_profile_sensor_data` (best effort, volatile) to match the QoS profile that hardware IMU and depth drivers typically publish with. A mismatch would silently drop all incoming messages.
 
@@ -111,7 +113,7 @@ actual_dt = node.prev_time - prev_time_before  # node sets prev_time = current_t
 expected = node.alpha * v_imu + (1 - node.alpha) * ((depth_1 - depth_2) / actual_dt)  # z-up: depth increase is negative
 ```
 
-Stamped-mode tests don't touch `prev_time`. They build messages with `make_stamped_imu(az, sec, nanosec)` and `make_stamped_depth(value, sec, nanosec)` and call `depth_stamped_callback`, so `dt` is fixed by the stamps (use steps like 0.5 s or 0.25 s that are exact in binary) and the expected values can use it directly.
+Stamped-mode tests don't touch `prev_time`. They build messages with `make_stamped_imu(az, sec, nanosec)` and `make_stamped_depth(value, sec, nanosec)` and call `depth_stamped_callback`, so `dt` is fixed by the stamps (use steps like 0.5 s or 0.25 s that are exact in binary) and the expected values can use it directly. The IMU integration tests set `alpha = 1.0` so `v_fused` equals the integrated IMU velocity, feed IMU and depth messages in stamp order (or with the IMU deliberately ahead), and compare against the sum of acceleration × time to the next sample with `rel=1e-9`, since 100 Hz stamps like 100.01 s aren't exact in binary.
 
 ## CI
 

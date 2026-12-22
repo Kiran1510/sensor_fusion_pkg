@@ -32,6 +32,8 @@ A stationary IMU reads `+gravity` upward in the world frame whatever its tilt, s
 
 If the IMU driver doesn't provide orientation (`orientation_covariance[0] == -1`, the `sensor_msgs/Imu` convention) or publishes an all-zero quaternion, the node falls back to the raw sensor z axis (`a_z_world = a_z`), which is only correct while the IMU is level, and logs a warning once.
 
+By default `v_imu` holds the latest IMU sample over the whole depth interval. With `use_header_stamps`, the `(a_z_world - gravity) * dt` term becomes a sum over every IMU sample in the interval, each weighted by the time until the next sample's stamp (see [Header Timestamps (opt-in)](#header-timestamps-opt-in)).
+
 The default value of `alpha` is set to `0.98`, so the filter trusts the IMU for any quick response and lets the depth term slowly correct any drift.
 
 ---
@@ -108,12 +110,20 @@ By default the node times every sample by when it arrives on its own clock (`get
 - A depth stamp equal to the previous one is a duplicate. It is skipped with a warning, and the filter carries on from the last good sample. A stamp older than the previous one (out of order) gives `dt < 0` and resets the filter, as does a gap above `max_dt`.
 - The estimate is also published as a `geometry_msgs/TwistStamped` on `/vertical_velocity/stamped`. `twist.linear.z` is `v_fused` (z-up), `header.stamp` is the depth sample's stamp and `header.frame_id` is the `frame_id` parameter. The other twist fields are always zero. The three `Float32` topics are still published.
 
-Fusion still runs once per depth sample with the latest IMU message, the same as in the default mode.
+Fusion still runs once per depth sample, but the IMU term no longer holds just the latest IMU message over the whole depth interval. It integrates every IMU sample between the two depth stamps:
+
+- Each sample's acceleration, rotated into the world frame with gravity removed, is held from its stamp until the next sample's stamp.
+- The newest sample at or before the previous depth stamp covers the start of the interval, and the last sample is held up to the current depth stamp. Samples stamped after the depth stamp are kept for the next interval, so the order in which IMU and depth messages arrive doesn't matter.
+- The orientation fallback applies per sample. A non-finite sample is dropped, which holds the sample before it over its slot, and it doesn't count as a fresh IMU reading for the staleness check.
+- The buffer is trimmed after every depth sample. If depth stops arriving, it keeps at most about `2 * max_dt` of IMU samples.
+
+With a 100 Hz IMU and 20 Hz depth, that uses all five IMU samples in each interval instead of one.
 
 When to use it:
 
 - **rosbag replay.** Arrival-time `dt` shrinks or grows with the playback rate, so replaying faster or slower scales every velocity. Header stamps give the same output at any rate. In a synthetic test that replays a steady 0.5 m/s descent at twice real time, `/vertical_velocity/depth` reads about -0.99 m/s with arrival times and exactly -0.5 m/s with header stamps.
 - **Drivers with latency or jitter.** Transport delays end up in an arrival-time `dt`. A header stamp carries the acquisition time.
+- **An IMU much faster than depth.** Every IMU sample contributes to the velocity, not only the one that happens to be newest when a depth sample arrives.
 - **Consumers that need to know when a velocity applies**, such as a state estimator fusing `/vertical_velocity/stamped` with other stamped measurements.
 
 Both drivers must stamp from the same clock, because the node compares IMU and depth stamps directly. If the IMU clock is behind the depth clock by more than `max_dt`, every sample is rejected as stale. If it is ahead, an IMU that stops publishing is not detected.
@@ -272,7 +282,7 @@ The design priority is code clarity over algorithmic complexity: a single tunabl
 
 A `message_filters.ApproximateTimeSynchronizer` would pair messages by timestamp, but it adds unnecessary complexity.
 
-Instead, the IMU callback stores the latest reading and the depth callback triggers fusion using that reading.
+Instead, the IMU callback stores the latest reading (in stamped mode, every reading since the last depth sample) and the depth callback triggers fusion using it.
 
 The filter computes `dt` between consecutive depth samples on every update, from their arrival times by default or from their header stamps with `use_header_stamps`, so it adapts to whatever rate the sensors publish at without hardcoding any frequencies. The IMU rate (typically anywhere from 100 Hz to 1 kHz) doesn't enter `dt` at all; the latest IMU message only has to be no more than `max_dt` older than the depth sample.
 
