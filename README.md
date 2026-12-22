@@ -72,8 +72,10 @@ sensor_fusion_pkg/
 | `/vertical_velocity` | `std_msgs/Float32` | Publisher | Complementary filter estimate (m/s) |
 | `/vertical_velocity/depth` | `std_msgs/Float32` | Publisher | Raw depth-derived velocity (m/s), for comparison |
 | `/vertical_velocity/imu` | `std_msgs/Float32` | Publisher | Raw IMU-integrated velocity (m/s), for comparison |
+| `/depth/stamped` | `geometry_msgs/PointStamped` | Subscriber, only with `use_header_stamps` | Depth in metres in `point.z`. Replaces `/depth` |
+| `/vertical_velocity/stamped` | `geometry_msgs/TwistStamped` | Publisher, only with `use_header_stamps` | Filter estimate (m/s) in `twist.linear.z`, stamped with the depth sample's stamp |
 
-All three velocity topics follow the [REP-103](https://www.ros.org/reps/rep-0103.html) z-up convention: **positive = ascending, negative = descending**. Depth is expected to increase downward, so the depth rate is negated before fusion to match the IMU term. The IMU `orientation` is expected relative to a z-up world frame (ENU, as REP-103 specifies).
+All velocity outputs, including `twist.linear.z` on the stamped topic, follow the [REP-103](https://www.ros.org/reps/rep-0103.html) z-up convention: **positive = ascending, negative = descending**. Depth is expected to increase downward, so the depth rate is negated before fusion to match the IMU term. The IMU `orientation` is expected relative to a z-up world frame (ENU, as REP-103 specifies).
 
 > **Sign change:** earlier versions documented "positive = descending" and blended a z-down depth rate with a z-up IMU velocity, so the two terms pushed against each other whenever the vehicle accelerated. Both sources are now z-up before fusion, which flips the published sign of `/vertical_velocity` (and of the raw topics) relative to the old documentation: descending now reads negative.
 
@@ -87,6 +89,35 @@ All three velocity topics follow the [REP-103](https://www.ros.org/reps/rep-0103
 | `max_dt` | float | `1.0` | `> 0` | Maximum allowed time gap between messages (seconds). Larger gaps are treated as sensor data failure and reset the filter. If the IMU stops publishing for longer than this, the filter also resets and waits for a fresh IMU reading rather than fusing with stale acceleration data. |
 | `gravity` | float | `9.81` | `> 0` | Gravitational acceleration in m/s². Tunable for different latitudes or altitudes. |
 | `depth_scale` | float | `1.0` | `> 0` | Scale factor applied to raw depth readings before they enter the filter. Use `0.001` for sensors that publish in mm, `0.01` for cm. |
+| `use_header_stamps` | bool | `false` | | Time samples by their header stamps instead of their arrival time. See [Header Timestamps (opt-in)](#header-timestamps-opt-in). |
+| `frame_id` | string | `odom` | | `header.frame_id` of `/vertical_velocity/stamped`. Only used with `use_header_stamps`. |
+
+---
+
+## Header Timestamps (opt-in)
+
+By default the node times every sample by when it arrives on its own clock (`get_clock().now()`), because `/depth` is a `std_msgs/Float32` with no header. Setting `use_header_stamps:=true` makes it use the time each sample was taken instead:
+
+- `/depth/stamped` (`geometry_msgs/PointStamped`) replaces `/depth`. `point.z` is the depth in metres, positive downward, the same as `/depth`, and `depth_scale` still applies. `point.x` and `point.y` are ignored.
+- `dt` is the difference between consecutive depth header stamps.
+- The IMU age is the depth stamp minus the latest IMU `header.stamp`. If it exceeds `max_dt`, the filter resets, as it does by default.
+- A depth stamp equal to or older than the previous one gives `dt <= 0`, so duplicate and out-of-order messages are rejected and the filter resets.
+- The estimate is also published as a `geometry_msgs/TwistStamped` on `/vertical_velocity/stamped`. `twist.linear.z` is `v_fused` (z-up), `header.stamp` is the depth sample's stamp and `header.frame_id` is the `frame_id` parameter. The other twist fields are always zero. The three `Float32` topics are still published.
+
+Fusion still runs once per depth sample with the latest IMU message, the same as in the default mode.
+
+When to use it:
+
+- **rosbag replay.** Arrival-time `dt` shrinks or grows with the playback rate, so replaying faster or slower scales every velocity. Header stamps give the same output at any rate. In a synthetic test that replays a steady 0.5 m/s descent at twice real time, `/vertical_velocity/depth` reads about -0.99 m/s with arrival times and exactly -0.5 m/s with header stamps.
+- **Drivers with latency or jitter.** Transport delays end up in an arrival-time `dt`. A header stamp carries the acquisition time.
+- **Consumers that need to know when a velocity applies**, such as a state estimator fusing `/vertical_velocity/stamped` with other stamped measurements.
+
+Both drivers must stamp from the same clock, because the node compares IMU and depth stamps directly. If the IMU clock is behind the depth clock by more than `max_dt`, every sample is rejected as stale. If it is ahead, an IMU that stops publishing is not detected.
+
+```bash
+ros2 launch sensor_fusion_pkg fused_data.launch.py use_header_stamps:=true
+ros2 launch sensor_fusion_pkg fused_data.launch.py use_header_stamps:=true frame_id:=map
+```
 
 ---
 
@@ -201,7 +232,7 @@ A `message_filters.ApproximateTimeSynchronizer` would pair messages by timestamp
 
 Instead, the IMU callback stores the latest reading and the depth callback triggers fusion using that reading.
 
-The filter computes `dt` from the wall clock time on every update, so it automatically adapts to whatever rate the sensors publish at without hardcoding any frequencies. (I've worked with IMUs and 40Hz is a standard rate)
+The filter computes `dt` between consecutive depth samples on every update, from their arrival times by default or from their header stamps with `use_header_stamps`, so it adapts to whatever rate the sensors publish at without hardcoding any frequencies. (I've worked with IMUs and 40Hz is a standard rate)
 
 **Why is `max_dt` a parameter?**
 
@@ -209,9 +240,11 @@ Sensor dropout followed by a sudden large `dt` would cause a very large spike in
 
 Making it a parameter means it can be tuned at launch time for different sensors without modifying any code.
 
-**Why wall-clock time instead of IMU header timestamps?**
+**Arrival time or header timestamps?**
 
-The `std_msgs/Float32` depth message has no header, so there is no depth timestamp to synchronize against. Using wall clock arrival time (`get_clock().now()`) for both sensors keeps the time domain consistent and avoids unrequired dependency on the IMU's clock source or timestamp format, which changes depending on the product vendor.
+`/depth` is a `std_msgs/Float32`, which has no header, so in the default mode there is no depth timestamp to use. The node times both sensors by their arrival on its own clock (`get_clock().now()`), which keeps `dt` and the IMU age in one time base. The timestamp format is not the issue, since `header.stamp` is always a `builtin_interfaces/Time`. The cost is that arrival time includes transport latency and jitter, and when a bag is replayed it scales with the playback rate.
+
+With `use_header_stamps`, depth arrives as a `PointStamped` and both `dt` and the IMU age come from header stamps, which removes those problems as long as both drivers stamp from the same clock. It is opt-in so that existing setups keep the same topics and behaviour.
 
 **Why `qos_profile_sensor_data` on the subscriptions?**
 
